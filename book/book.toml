@@ -6,6 +6,7 @@ title = "desert-blood"
 
 [output.html]
 additional-css = ["src/styles.css"]
+additional-js = ["src/blood-hljs.js"]
 
 [preprocessor.desert]
 command = "mdbook-desert"
