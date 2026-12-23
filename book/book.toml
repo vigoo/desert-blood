@@ -1,0 +1,11 @@
+[book]
+authors = ["Daniel Vigovszky"]
+language = "en"
+src = "src"
+title = "desert-blood"
+
+[output.html]
+additional-css = ["src/styles.css"]
+
+[preprocessor.desert]
+command = "../book_gen/mdbook-desert"

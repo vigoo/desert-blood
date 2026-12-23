@@ -1,0 +1,378 @@
+namespace book_gen
+
+pub struct Segment {
+    pub label: str
+    pub len: u64
+    pub description: str
+}
+
+pub struct Example {
+    pub id: str
+    pub title: str
+    pub snippet: str
+    pub bytes: Vec<u8>
+    pub segments: Vec<Segment>
+}
+
+priv fn seg(label: str, len: u64, description: str) -> Segment {
+    Segment { label: label.clone(), len, description: description.clone() }
+}
+
+// --- Derived model types used in book examples ---
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub struct DocUser {
+    pub id: u32
+    pub name: str
+    pub email: Option<str>
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub enum DocEvent {
+    Started
+    Message { text: str }
+    Moved { x: i32, y: i32 }
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub struct PointV1 {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(label)")
+pub struct PointV2 {
+    pub x: i32
+    pub label: str = "origin"
+    pub y: i32
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(label), made_optional(label)")
+pub struct PointV3 {
+    pub x: i32
+    @desert.BinaryCodec(default)
+    pub label: Option<str>
+    pub y: i32
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(label), made_optional(label), removed(label)")
+pub struct PointV4 {
+    pub x: i32
+    pub y: i32
+}
+
+pub fn all_examples() -> Vec<Example> fails { desert.Error } {
+    let out: Vec<Example> = []
+
+    // 1. Primitives
+    out.push(Example {
+        id: "primitive_i32",
+        title: "i32 (big-endian)",
+        snippet: "desert.serialize(0x12345678i32)?",
+        bytes: desert.serialize(0x12345678i32)?,
+        segments: [seg("i32", 4, "4-byte big-endian signed integer")],
+    })
+    out.push(Example {
+        id: "primitive_u16",
+        title: "u16 (big-endian)",
+        snippet: "desert.serialize(0xABCDu16)?",
+        bytes: desert.serialize(0xABCDu16)?,
+        segments: [seg("u16", 2, "2-byte big-endian unsigned integer")],
+    })
+    out.push(Example {
+        id: "primitive_bool",
+        title: "bool",
+        snippet: "desert.serialize(true)?",
+        bytes: desert.serialize(true)?,
+        segments: [seg("bool", 1, "0x01 for true, 0x00 for false")],
+    })
+    out.push(Example {
+        id: "primitive_char",
+        title: "Char (Unicode scalar var_u32)",
+        snippet: "desert.serialize(desert.Char.new(0x1F600u32))?",
+        bytes: desert.serialize(desert.Char.new(0x1F600u32))?,
+        segments: [seg("var_u32", 3, "UTF-32 code point U+1F600 encoded as var_u32")],
+    })
+    out.push(Example {
+        id: "primitive_string",
+        title: "str (UTF-8 with var_i32 byte length)",
+        snippet: "desert.serialize(\"hello\")?",
+        bytes: desert.serialize("hello")?,
+        segments: [
+            seg("len", 1, "var_i32(5) = zigzag(10)"),
+            seg("utf8", 5, "UTF-8 bytes of \"hello\""),
+        ],
+    })
+
+    // 2. Option & Result
+    let opt_some: Option<i32> = .Some(42i32)
+    out.push(Example {
+        id: "option_some",
+        title: "Option<i32> (.Some)",
+        snippet: "desert.serialize(Option.Some(42i32))?",
+        bytes: desert.serialize(opt_some)?,
+        segments: [
+            seg("tag", 1, "0x01 = Some"),
+            seg("value", 4, "i32(42) big-endian"),
+        ],
+    })
+    let opt_none: Option<i32> = .None
+    out.push(Example {
+        id: "option_none",
+        title: "Option<i32> (.None)",
+        snippet: "let v: Option<i32> = .None\ndesert.serialize(v)?",
+        bytes: desert.serialize(opt_none)?,
+        segments: [seg("tag", 1, "0x00 = None")],
+    })
+    let res_ok: Result<u32, str> = .Ok(7u32)
+    out.push(Example {
+        id: "result_ok",
+        title: "Result<u32, str> (.Ok)",
+        snippet: "let v: Result<u32, str> = .Ok(7u32)\ndesert.serialize(v)?",
+        bytes: desert.serialize(res_ok)?,
+        segments: [
+            seg("tag", 1, "0x01 = Ok (Right)"),
+            seg("value", 4, "u32(7) big-endian"),
+        ],
+    })
+    let res_err: Result<u32, str> = .Err("no")
+    out.push(Example {
+        id: "result_err",
+        title: "Result<u32, str> (.Err)",
+        snippet: "let v: Result<u32, str> = .Err(\"no\")\ndesert.serialize(v)?",
+        bytes: desert.serialize(res_err)?,
+        segments: [
+            seg("tag", 1, "0x00 = Err (Left)"),
+            seg("len", 1, "var_i32(2) = zigzag(4)"),
+            seg("utf8", 2, "\"no\""),
+        ],
+    })
+
+    // 3. Bytes & Collections
+    let raw_bs = std.bytes.Bytes.new()
+    raw_bs.push_bytes([0xDEu8, 0xADu8, 0xBEu8, 0xEFu8])
+    out.push(Example {
+        id: "bytes_block",
+        title: "std.bytes.Bytes (dedicated byte-block format)",
+        snippet: "let bs = std.bytes.Bytes.new()\nbs.push_bytes([0xDEu8, 0xADu8, 0xBEu8, 0xEFu8])\ndesert.serialize(bs)?",
+        bytes: desert.serialize(raw_bs)?,
+        segments: [
+            seg("len", 1, "var_u32(4) (unsigned varint)"),
+            seg("bytes", 4, "raw byte payload"),
+        ],
+    })
+    let vec_i32: Vec<i32> = [1i32, 2i32, 3i32]
+    out.push(Example {
+        id: "collection_vec_i32",
+        title: "Vec<i32> (known-size collection)",
+        snippet: "desert.serialize([1i32, 2i32, 3i32])?",
+        bytes: desert.serialize(vec_i32)?,
+        segments: [
+            seg("len", 1, "var_i32(3) = zigzag(6)"),
+            seg("elem 0", 4, "i32(1)"),
+            seg("elem 1", 4, "i32(2)"),
+            seg("elem 2", 4, "i32(3)"),
+        ],
+    })
+    let pair: (u16, bool) = (0x0102u16, true)
+    out.push(Example {
+        id: "tuple_pair",
+        title: "(u16, bool) tuple",
+        snippet: "desert.serialize((0x0102u16, true))?",
+        bytes: desert.serialize(pair)?,
+        segments: [
+            seg("ver", 1, "version 0 (wire-compatible with a 2-field V0 struct)"),
+            seg(".0", 2, "u16(0x0102)"),
+            seg(".1", 1, "bool(true)"),
+        ],
+    })
+
+    // 4. Derived Struct & Enum
+    let user = DocUser { id: 1u32, name: "Ada", email: .Some("a@b") }
+    out.push(Example {
+        id: "derived_struct",
+        title: "@derive(desert.BinaryCodec) V0 struct",
+        snippet: "let user = DocUser { id: 1u32, name: \"Ada\", email: .Some(\"a@b\") }\ndesert.serialize(user)?",
+        bytes: desert.serialize(user)?,
+        segments: [
+            seg("ver", 1, "ADT version 0"),
+            seg("id", 4, "u32(1)"),
+            seg("name", 4, "var_i32(3) + \"Ada\""),
+            seg("email", 5, "0x01 + var_i32(3) + \"a@b\""),
+        ],
+    })
+    let ev = DocEvent.Moved { x: 10i32, y: 20i32 }
+    out.push(Example {
+        id: "derived_enum",
+        title: "@derive(desert.BinaryCodec) enum variant",
+        snippet: "desert.serialize(DocEvent.Moved { x: 10i32, y: 20i32 })?",
+        bytes: desert.serialize(ev)?,
+        segments: [
+            seg("enum ver", 1, "enum ADT version 0"),
+            seg("ctor", 1, "var_u32(2) = Moved"),
+            seg("case ver", 1, "variant record version 0"),
+            seg("x", 4, "i32(10)"),
+            seg("y", 4, "i32(20)"),
+        ],
+    })
+
+    // 5. DeduplicatedString
+    let dedups: Vec<desert.DeduplicatedString> = [
+        desert.DeduplicatedString.new("alpha"),
+        desert.DeduplicatedString.new("alpha"),
+    ]
+    out.push(Example {
+        id: "string_dedup",
+        title: "Vec<DeduplicatedString> (back-reference on second occurrence)",
+        snippet: "desert.serialize([\n    desert.DeduplicatedString.new(\"alpha\"),\n    desert.DeduplicatedString.new(\"alpha\"),\n])?",
+        bytes: desert.serialize(dedups)?,
+        segments: [
+            seg("len", 1, "var_i32(2) = zigzag(4)"),
+            seg("first", 6, "var_i32(5) + \"alpha\" (stored as ID 1)"),
+            seg("second", 1, "var_i32(-1) = zigzag(1) back-ref to ID 1"),
+        ],
+    })
+
+    // 6. Standard & First-Party Codecs
+    let uuid = std.Uuid.parse("d90c4285-544d-424d-885c-3940fe00883d") ?? std.Uuid.nil()
+    out.push(Example {
+        id: "feature_uuid",
+        title: "std.Uuid",
+        snippet: "let id = std.Uuid.parse(\"d90c4285-544d-424d-885c-3940fe00883d\")?\ndesert.serialize(id)?",
+        bytes: desert.serialize(uuid)?,
+        segments: [
+            seg("msb", 8, "most significant 64 bits (big-endian)"),
+            seg("lsb", 8, "least significant 64 bits (big-endian)"),
+        ],
+    })
+    let mac = desert.MacAddress.new([0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8])
+    out.push(Example {
+        id: "feature_mac_address",
+        title: "MacAddress",
+        snippet: "let mac = desert.MacAddress.new([0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8])\ndesert.serialize(mac)?",
+        bytes: desert.serialize(mac)?,
+        segments: [seg("octets", 6, "6 raw MAC address bytes")],
+    })
+
+    // 7. Low-level I/O: var_u32, var_i32, compressed, unknown-size iterable
+    let vuctx = desert.SerializationContext.new(desert.Options.default())
+    vuctx.write_var_u32(300u32)
+    out.push(Example {
+        id: "io_var_u32",
+        title: "var_u32(300)",
+        snippet: "ctx.write_var_u32(300u32)",
+        bytes: vuctx.into_vec(),
+        segments: [
+            seg("byte 0", 1, "(300 & 0x7F) | 0x80 = 0xAC (continuation bit set)"),
+            seg("byte 1", 1, "300 >> 7 = 0x02 (final byte)"),
+        ],
+    })
+    let victx = desert.SerializationContext.new(desert.Options.default())
+    victx.write_var_i32(-2i32)
+    out.push(Example {
+        id: "io_var_i32",
+        title: "var_i32(-2) (ZigZag)",
+        snippet: "ctx.write_var_i32(-2i32)",
+        bytes: victx.into_vec(),
+        segments: [seg("zigzag", 1, "zigzag(-2) = 3 -> 0x03")],
+    })
+    let cctx = desert.SerializationContext.new(desert.Options.default())
+    let payload_str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    desert.write_compressed(payload_str, mut cctx)?
+    let cbytes = cctx.into_vec()
+    let comp_data_len = cbytes.len() - 2
+    out.push(Example {
+        id: "io_compressed",
+        title: "DEFLATE compressed byte block (32 'a' bytes)",
+        snippet: "desert.write_compressed(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", mut ctx)?",
+        bytes: move cbytes,
+        segments: [
+            seg("uncomp_len", 1, "var_u32(32)"),
+            seg("comp_len", 1, "var_u32(compressed length)"),
+            seg("deflate", comp_data_len, "raw DEFLATE stream"),
+        ],
+    })
+    let uctx = desert.SerializationContext.new(desert.Options.default())
+    let uitems: Vec<u8> = [10u8, 20u8]
+    desert.write_unknown_size(uitems, mut uctx)?
+    out.push(Example {
+        id: "io_iterable_unknown",
+        title: "Unknown-size streaming collection ([10u8, 20u8])",
+        snippet: "desert.write_unknown_size([10u8, 20u8], mut ctx)?",
+        bytes: uctx.into_vec(),
+        segments: [
+            seg("marker", 1, "var_i32(-1) = 0x01 (unknown size)"),
+            seg("elem 0", 2, "0x01 (present) + u8(10)"),
+            seg("elem 1", 2, "0x01 (present) + u8(20)"),
+            seg("end", 1, "0x00 (end of stream)"),
+        ],
+    })
+
+    // 8. Evolution: PointV1 -> PointV2 -> PointV3 -> PointV4
+    out.push(Example {
+        id: "evolution_point_v1",
+        title: "PointV1 (version 0 — no evolution header)",
+        snippet: "desert.serialize(PointV1 { x: 1i32, y: 2i32 })?",
+        bytes: desert.serialize(PointV1 { x: 1i32, y: 2i32 })?,
+        segments: [
+            seg("ver", 1, "version 0"),
+            seg("x", 4, "i32(1)"),
+            seg("y", 4, "i32(2)"),
+        ],
+    })
+    out.push(Example {
+        id: "evolution_point_v2",
+        title: "PointV2 (version 1 — added(label))",
+        snippet: "desert.serialize(PointV2 { x: 1i32, label: \"hi\", y: 2i32 })?",
+        bytes: desert.serialize(PointV2 { x: 1i32, label: "hi", y: 2i32 })?,
+        segments: [
+            seg("ver", 1, "version 1"),
+            seg("hdr 0", 1, "chunk 0 size = var_i32(8)"),
+            seg("hdr 1", 1, "chunk 1 size = var_i32(3)"),
+            seg("chunk 0", 8, "x: i32(1), y: i32(2)"),
+            seg("chunk 1", 3, "label: var_i32(2) + \"hi\""),
+        ],
+    })
+    out.push(Example {
+        id: "evolution_point_v3",
+        title: "PointV3 (version 2 — added(label), made_optional(label))",
+        snippet: "desert.serialize(PointV3 { x: 1i32, label: .Some(\"hi\"), y: 2i32 })?",
+        bytes: desert.serialize(PointV3 { x: 1i32, label: .Some("hi"), y: 2i32 })?,
+        segments: [
+            seg("ver", 1, "version 2"),
+            seg("hdr 0", 1, "chunk 0 size = var_i32(8)"),
+            seg("hdr 1", 1, "chunk 1 size = var_i32(4)"),
+            seg("hdr 2", 2, "FieldMadeOptional(-1) + pos(chunk=1)"),
+            seg("chunk 0", 8, "x: i32(1), y: i32(2)"),
+            seg("chunk 1", 4, "label: 0x01 + var_i32(2) + \"hi\""),
+        ],
+    })
+    out.push(Example {
+        id: "evolution_point_v4",
+        title: "PointV4 (version 3 — added(label), made_optional(label), removed(label))",
+        snippet: "desert.serialize(PointV4 { x: 1i32, y: 2i32 })?",
+        bytes: desert.serialize(PointV4 { x: 1i32, y: 2i32 })?,
+        segments: [
+            seg("ver", 1, "version 3"),
+            seg("hdr 0", 1, "chunk 0 size = var_i32(8)"),
+            seg("hdr 1", 1, "chunk 1 size = var_i32(0)"),
+            seg("hdr 2", 2, "FieldMadeOptional(-1) + removed(0x80)"),
+            seg("hdr 3", 7, "FieldRemoved(-2) + dedup str \"label\""),
+            seg("chunk 0", 8, "x: i32(1), y: i32(2)"),
+        ],
+    })
+
+    out
+}
+
+pub fn find_example_index(examples: Vec<Example>, id: str) -> Option<u64> {
+    for i in 0..examples.len() {
+        if examples[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}

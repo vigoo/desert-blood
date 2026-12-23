@@ -1,0 +1,198 @@
+namespace book_gen
+
+priv const HEX_DIGITS: [u8; 16] = [
+    0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8,
+    0x38u8, 0x39u8, 0x41u8, 0x42u8, 0x43u8, 0x44u8, 0x45u8, 0x46u8,
+]
+
+priv fn push_hex_u8(mut out: std.bytes.Bytes, b: u8) {
+    let hi = (b >> 4u8).to_u64()
+    let lo = (b & 0x0Fu8).to_u64()
+    out.push_byte(HEX_DIGITS[hi])
+    out.push_byte(HEX_DIGITS[lo])
+}
+
+priv fn escape_html(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let raw: [u8] = s
+    for b in raw {
+        if b == 0x26u8 {
+            out.push_bytes("&amp;")
+        } else if b == 0x3Cu8 {
+            out.push_bytes("&lt;")
+        } else if b == 0x3Eu8 {
+            out.push_bytes("&gt;")
+        } else if b == 0x22u8 {
+            out.push_bytes("&quot;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+pub fn verify_example(ex: Example) -> Result<(), str> {
+    let sum: u64 = 0
+    for s in ex.segments {
+        sum += s.len
+    }
+    if sum != ex.bytes.len() {
+        return .Err("example '${ex.id}': segment lengths sum to $sum, but serialized ${ex.bytes.len()} bytes")
+    }
+    .Ok(())
+}
+
+pub fn render_example(ex: Example) -> Result<str, str> {
+    match verify_example(ex) {
+        .Ok(_) => (),
+        .Err(e) => return .Err(e),
+    }
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_bytes("### ")
+    out.push_bytes(escape_html(ex.title))
+    out.push_bytes("\n\n```blood\n")
+    out.push_bytes(ex.snippet)
+    out.push_bytes("\n```\n\n```text\n[")
+    for i in 0..ex.bytes.len() {
+        if i > 0 {
+            out.push_bytes(", ")
+        }
+        out.push_bytes("0x")
+        push_hex_u8(mut out, ex.bytes[i])
+    }
+    out.push_bytes("]\n```\n\n<div class=\"desert-bytes\">\n<table>\n<tbody>\n")
+
+    // Byte row
+    out.push_bytes("<tr class=\"desert-byte-row\">")
+    let byte_idx: u64 = 0
+    for seg_idx in 0..ex.segments.len() {
+        let s = ex.segments[seg_idx]
+        let color = seg_idx % 8
+        let desc = escape_html(s.description)
+        for _j in 0..s.len {
+            out.push_bytes("<td class=\"desert-byte-cell desert-segment-color-$color\" title=\"$desc\"><code>")
+            push_hex_u8(mut out, ex.bytes[byte_idx])
+            out.push_bytes("</code></td>")
+            byte_idx += 1
+        }
+    }
+    out.push_bytes("</tr>\n")
+
+    // Segment label row
+    out.push_bytes("<tr class=\"desert-segment-row\">")
+    for seg_idx in 0..ex.segments.len() {
+        let s = ex.segments[seg_idx]
+        if s.len == 0 {
+            continue
+        }
+        let color = seg_idx % 8
+        let label = escape_html(s.label)
+        let desc = escape_html(s.description)
+        let span = s.len
+        out.push_bytes("<td class=\"desert-segment desert-segment-color-$color\" colspan=\"$span\"><strong>$label</strong><span>$desc</span></td>")
+    }
+    out.push_bytes("</tr>\n</tbody>\n</table>\n</div>\n")
+    .Ok(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+/// Replace all `{{#desert-bytes <id>}}` directives in `markdown`.
+pub fn replace_directives(markdown: str, examples: Vec<Example>) -> Result<str, str> {
+    let out = std.bytes.Bytes.with_capacity(markdown.len())
+    let pos: u64 = 0
+    let total = markdown.len()
+    let marker = "{{#desert-bytes"
+    while pos < total {
+        let tail: view str = markdown[pos..total]
+        let found = tail.find(marker) catch {
+            NotFound => {
+                out.push_bytes(tail)
+                break
+            }
+        }
+        let before: view str = markdown[pos..pos + found]
+        out.push_bytes(before)
+        let after_marker = pos + found + marker.len()
+        let rest: view str = markdown[after_marker..total]
+        let close = rest.find("}}") catch {
+            NotFound => return .Err("unterminated {{#desert-bytes directive"),
+        }
+        let raw_id: view str = markdown[after_marker..after_marker + close]
+        let id = raw_id.to_owned().trim()
+        if id.is_empty() {
+            return .Err("empty {{#desert-bytes}} directive")
+        }
+        match find_example_index(examples, id) {
+            .Some(idx) => {
+                match render_example(examples[idx]) {
+                    .Ok(rendered) => out.push_bytes(rendered),
+                    .Err(e) => return .Err(e),
+                }
+            }
+            .None => return .Err("unknown desert-bytes id: $id"),
+        }
+        pos = after_marker + close + 2
+    }
+    .Ok(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+/// Recursively transform `Chapter.content` fields inside an mdBook JSON tree.
+priv fn transform_json(val: std.json.Value, examples: Vec<Example>) -> Result<std.json.Value, str> {
+    match val {
+        .List { items } => {
+            let out = Vec.with_capacity<std.json.Value>(items.len())
+            for i in 0..items.len() {
+                match transform_json(items.get(i), examples) {
+                    .Ok(t) => out.push(move t),
+                    .Err(e) => return .Err(e),
+                }
+            }
+            .Ok(.List { items: move out.items })
+        }
+        .Object { keys, values } => {
+            let new_keys = Vec.with_capacity<str>(keys.len())
+            let new_vals = Vec.with_capacity<std.json.Value>(values.len())
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                let v = values.get(i)
+                new_keys.push(k.clone())
+                if k == "content" {
+                    match v {
+                        .Str { value } => {
+                            match replace_directives(value, examples) {
+                                .Ok(replaced) => new_vals.push(.Str { value: replaced }),
+                                .Err(e) => return .Err(e),
+                            }
+                        }
+                        other => new_vals.push(other.clone()),
+                    }
+                } else {
+                    match transform_json(v, examples) {
+                        .Ok(t) => new_vals.push(move t),
+                        .Err(e) => return .Err(e),
+                    }
+                }
+            }
+            .Ok(.Object { keys: move new_keys.items, values: move new_vals.items })
+        }
+        other => .Ok(other.clone()),
+    }
+}
+
+/// Process an mdBook preprocessor stdin JSON (`[context, book]`) and return transformed `book` JSON.
+pub fn preprocess_mdbook_json(input: str, examples: Vec<Example>) -> Result<str, str> {
+    let parsed = std.json.Value.parse_bytes(input) catch {
+        e => return .Err("invalid mdBook JSON: ${e.format()}"),
+    }
+    match parsed {
+        .List { items } => {
+            if items.len() < 2 {
+                return .Err("expected [context, book] JSON array from mdBook")
+            }
+            match transform_json(items.get(1), examples) {
+                .Ok(book) => .Ok(book.encode()),
+                .Err(e) => .Err(e),
+            }
+        }
+        _ => .Err("expected top-level JSON array from mdBook"),
+    }
+}

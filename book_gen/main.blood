@@ -1,0 +1,111 @@
+namespace book_gen
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if (args.len() >= 1 && args[0] == "supports") || (args.len() >= 2 && args[1] == "supports") {
+        return
+    }
+    let all = std.bytes.Bytes.with_capacity(16384)
+    let chunk = std.bytes.Bytes.with_capacity(16384)
+    while true {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch {
+            _ => break,
+        }
+        if n == 0u64 {
+            break
+        }
+        all.push_bytes(chunk.view_of())
+    }
+    let input = std.bytes.Bytes.into_str(move all) ?? ""
+    let examples = all_examples() catch {
+        e => {
+            std.sys.Stdio.eprintln("desert book_gen error: $e")
+            return
+        }
+    }
+    match preprocess_mdbook_json(input, examples) {
+        .Ok(out) => {
+            let _ = try std.sys.Stdio.write_out(out)
+        }
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("desert book_gen error: $msg")
+        }
+    }
+}
+
+test "all book byte-layout examples serialize and have exact segment coverage" {
+    let examples = all_examples()?
+    assert examples.len() >= 20
+    for ex in examples {
+        match verify_example(ex) {
+            .Ok(_) => (),
+            .Err(msg) => {
+                assert false
+                let _ = msg
+            }
+        }
+    }
+}
+
+test "evolution PointV1 <-> PointV2 <-> PointV3 <-> PointV4 bidirectional compatibility" {
+    let v1 = PointV1 { x: 10i32, y: 20i32 }
+    let v1_bytes = desert.serialize(v1)?
+    let v2_from_v1 = desert.deserialize<PointV2>(v1_bytes.view_of())?
+    assert v2_from_v1 == PointV2 { x: 10i32, label: "origin", y: 20i32 }
+
+    let v2 = PointV2 { x: 10i32, label: "home", y: 20i32 }
+    let v2_bytes = desert.serialize(v2)?
+    let v1_from_v2 = desert.deserialize<PointV1>(v2_bytes.view_of())?
+    assert v1_from_v2 == v1
+    let v3_from_v2 = desert.deserialize<PointV3>(v2_bytes.view_of())?
+    assert v3_from_v2 == PointV3 { x: 10i32, label: .Some("home"), y: 20i32 }
+
+    let v3 = PointV3 { x: 10i32, label: .Some("home"), y: 20i32 }
+    let v3_bytes = desert.serialize(v3)?
+    let v2_from_v3 = desert.deserialize<PointV2>(v3_bytes.view_of())?
+    assert v2_from_v3 == v2
+    let v4_from_v3 = desert.deserialize<PointV4>(v3_bytes.view_of())?
+    assert v4_from_v3 == PointV4 { x: 10i32, y: 20i32 }
+}
+
+test "preprocessor replaces directives inside mdBook JSON" {
+    let examples = all_examples()?
+    let fake_input = "[{},{\"sections\":[{\"Chapter\":{\"name\":\"Test\",\"content\":\"Before\\n{{#desert-bytes primitive_i32}}\\nAfter\",\"sub_items\":[]}}]}]"
+    let res = preprocess_mdbook_json(fake_input, examples)
+    assert res is .Ok(_)
+    if res is .Ok(out) {
+        assert out.contains("desert-bytes")
+        assert out.contains("12")
+        assert out.contains("78")
+    }
+}
+
+test "all book/src/*.md chapters resolve every desert-bytes directive" {
+    provide { std.sys.Host } {
+        let examples = all_examples()?
+        let chapters: Vec<str> = [
+            "book/src/getting_started.md",
+            "book/src/codecs.md",
+            "book/src/input_output.md",
+            "book/src/evolution.md",
+            "book/src/type_registry.md",
+            "book/src/cross_language.md",
+            "book/src/benchmarks.md",
+        ]
+        let total_rendered: u64 = 0
+        for path in chapters {
+            let raw_bytes = std.sys.Fs.read(path)?
+            let content = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move raw_bytes))?
+            let res = replace_directives(content, examples)
+            assert res is .Ok(_)
+            if res is .Ok(rendered) {
+                assert !rendered.contains("{{#desert-bytes")
+                if rendered.contains("desert-bytes") {
+                    total_rendered += 1
+                }
+            }
+        }
+        assert total_rendered == 3
+    }
+}

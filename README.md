@@ -40,8 +40,6 @@ Package {
 ## Quick Start
 
 ```blood
-use desert
-
 @derive(Eq, Show, desert.BinaryCodec)
 struct User {
     id: u64
