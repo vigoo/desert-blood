@@ -39,6 +39,7 @@ pub fn BinaryInput.is_empty(input: BinaryInput) -> bool {
     input.pos == input.limit
 }
 
+@inline
 priv fn BinaryInput.ensure(input: BinaryInput, count: u64) fails { Error } {
     if input.limit - input.pos < count {
         fail .InputEndedUnexpectedly
@@ -80,17 +81,22 @@ pub fn BinaryInput.pop_region(mut input: BinaryInput) -> (u64, u64) {
     (rem_start, rem_size)
 }
 
+@inline
 pub fn BinaryInput.read_u8(mut input: BinaryInput, bytes: [u8]) -> u8 fails { Error } {
-    input.ensure(1)?
+    if input.pos >= input.limit {
+        fail .InputEndedUnexpectedly
+    }
     let b = bytes[input.pos]
     input.pos += 1
     b
 }
 
+@inline
 pub fn BinaryInput.read_i8(mut input: BinaryInput, bytes: [u8]) -> i8 fails { Error } {
     input.read_u8(bytes)?.to_i8()
 }
 
+@inline
 pub fn BinaryInput.read_u16(mut input: BinaryInput, bytes: [u8]) -> u16 fails { Error } {
     input.ensure(2)?
     let v = std.bytes.load_u16_be(bytes, input.pos)
@@ -98,6 +104,7 @@ pub fn BinaryInput.read_u16(mut input: BinaryInput, bytes: [u8]) -> u16 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_i16(mut input: BinaryInput, bytes: [u8]) -> i16 fails { Error } {
     input.ensure(2)?
     let v = std.bytes.load_i16_be(bytes, input.pos)
@@ -105,6 +112,7 @@ pub fn BinaryInput.read_i16(mut input: BinaryInput, bytes: [u8]) -> i16 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { Error } {
     input.ensure(4)?
     let v = std.bytes.load_u32_be(bytes, input.pos)
@@ -112,6 +120,7 @@ pub fn BinaryInput.read_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_i32(mut input: BinaryInput, bytes: [u8]) -> i32 fails { Error } {
     input.ensure(4)?
     let v = std.bytes.load_i32_be(bytes, input.pos)
@@ -119,6 +128,7 @@ pub fn BinaryInput.read_i32(mut input: BinaryInput, bytes: [u8]) -> i32 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_u64(mut input: BinaryInput, bytes: [u8]) -> u64 fails { Error } {
     input.ensure(8)?
     let v = std.bytes.load_u64_be(bytes, input.pos)
@@ -126,6 +136,7 @@ pub fn BinaryInput.read_u64(mut input: BinaryInput, bytes: [u8]) -> u64 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_i64(mut input: BinaryInput, bytes: [u8]) -> i64 fails { Error } {
     input.ensure(8)?
     let v = std.bytes.load_i64_be(bytes, input.pos)
@@ -133,15 +144,18 @@ pub fn BinaryInput.read_i64(mut input: BinaryInput, bytes: [u8]) -> i64 fails { 
     v
 }
 
+@inline
 pub fn BinaryInput.read_f32(mut input: BinaryInput, bytes: [u8]) -> f32 fails { Error } {
     std.f32.from_bits(input.read_u32(bytes)?)
 }
 
+@inline
 pub fn BinaryInput.read_f64(mut input: BinaryInput, bytes: [u8]) -> f64 fails { Error } {
     std.f64.from_bits(input.read_u64(bytes)?)
 }
 
 /// Zero-copy slice of the next `count` bytes.
+@inline
 pub fn BinaryInput.read_bytes_view(mut input: BinaryInput, bytes: [u8], count: u64) -> [u8] from { bytes } fails { Error } {
     input.ensure(count)?
     let start = input.pos
@@ -157,12 +171,12 @@ pub fn BinaryInput.read_bytes_vec(mut input: BinaryInput, bytes: [u8], count: u6
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Read a base-128 `var_u32` (1..=5 bytes). Fails if encoding exceeds 5 bytes.
+@cold
 @overflow(wrap)
-pub fn BinaryInput.read_var_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { Error } {
-    let result: u32 = 0
-    let shift: u32 = 0
-    for _i in 0..5u64 {
+priv fn BinaryInput.read_var_u32_slow(mut input: BinaryInput, bytes: [u8], first: u8) -> u32 fails { Error } {
+    let result: u32 = (first & 0x7Fu8).to_u32()
+    let shift: u32 = 7
+    for _i in 0..4u64 {
         let byte = input.read_u8(bytes)?.to_u32()
         result = result | ((byte & 0x7Fu32) << shift)
         if byte < 0x80u32 {
@@ -173,7 +187,20 @@ pub fn BinaryInput.read_var_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fail
     fail .DeserializationFailure { message: "var_u32 too long" }
 }
 
+/// Read a base-128 `var_u32` (1..=5 bytes). Fails if encoding exceeds 5 bytes.
+@inline
+pub fn BinaryInput.read_var_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { Error } {
+    input.ensure(1)?
+    let b0 = bytes[input.pos]
+    input.pos += 1
+    if b0 < 0x80u8 {
+        return b0.to_u32()
+    }
+    input.read_var_u32_slow(bytes, b0)?
+}
+
 /// Read a ZigZag-encoded signed `var_i32`.
+@inline
 pub fn BinaryInput.read_var_i32(mut input: BinaryInput, bytes: [u8]) -> i32 fails { Error } {
     let raw = input.read_var_u32(bytes)?
     zigzag_decode_i32(raw)

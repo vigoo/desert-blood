@@ -78,6 +78,121 @@ pub fn bench_roundtrip_vec_i32_1000(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+pub fn bench_roundtrip_vec_i32_10000(mut b: std.perf.Bencher) -> u64 {
+    let xs = Vec.with_capacity<i32>(10000)
+    for i in 0..10000i32 {
+        xs.push(i)
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(xs) ?? []
+        let back = deserialize<Vec<i32>>(wire.view_of()) ?? []
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_option_i32(mut b: std.perf.Bencher) -> u64 {
+    let v: Option<i32> = .Some(42i32)
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(v) ?? []
+        let back = deserialize<Option<i32>>(wire.view_of()) ?? .None
+        if back is .Some(n) {
+            acc = acc.wrapping_add(n.to_u64())
+        }
+    }
+    acc
+}
+
+pub fn bench_roundtrip_vec_string_100(mut b: std.perf.Bencher) -> u64 {
+    let xs = Vec.with_capacity<str>(100)
+    for i in 0..100u64 {
+        xs.push("item$i")
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(xs) ?? []
+        let back = deserialize<Vec<str>>(wire.view_of()) ?? []
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_map_string_i32_100(mut b: std.perf.Bencher) -> u64 {
+    let m = Map.new<str, i32>()
+    for i in 0..100u64 {
+        m.insert("key$i", i.to_i32())
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(m) ?? []
+        let back = deserialize<Map<str, i32>>(wire.view_of()) ?? Map.new<str, i32>()
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_bytes_4096(mut b: std.perf.Bencher) -> u64 {
+    let bs = std.bytes.Bytes.with_capacity(4096)
+    for _i in 0..4096u64 {
+        bs.push_byte(0x78u8)
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(bs) ?? []
+        let back = deserialize<std.bytes.Bytes>(wire.view_of()) ?? std.bytes.Bytes.new()
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_bytes_65536(mut b: std.perf.Bencher) -> u64 {
+    let bs = std.bytes.Bytes.with_capacity(65536)
+    for _i in 0..65536u64 {
+        bs.push_byte(0x78u8)
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(bs) ?? []
+        let back = deserialize<std.bytes.Bytes>(wire.view_of()) ?? std.bytes.Bytes.new()
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_compressed_4096(mut b: std.perf.Bencher) -> u64 {
+    let bs = std.bytes.Bytes.with_capacity(4096)
+    for _i in 0..4096u64 {
+        bs.push_byte(0x78u8)
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let ctx = SerializationContext.new(Options.default())
+        if (try write_compressed(bs.view_of(), mut ctx)).ok() is .Some(_) {
+            let wire = ctx.into_vec()
+            let dctx = DeserializationContext.new(wire.len(), Options.default())
+            let back = read_compressed(wire.view_of(), mut dctx) ?? []
+            acc = acc.wrapping_add(back.len())
+        }
+    }
+    acc
+}
+
+pub fn bench_roundtrip_dedup_strings_100(mut b: std.perf.Bencher) -> u64 {
+    let xs = Vec.with_capacity<DeduplicatedString>(100)
+    for _i in 0..100u64 {
+        xs.push(DeduplicatedString.new("repeated-deduplicated-string"))
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(xs) ?? []
+        let back = deserialize<Vec<DeduplicatedString>>(wire.view_of()) ?? []
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
 pub fn bench_roundtrip_evolved_record(mut b: std.perf.Bencher) -> u64 {
     let rec = BenchRecord {
         id: 42i32,
@@ -113,6 +228,97 @@ pub fn bench_serialized_size_record(mut b: std.perf.Bencher) -> u64 {
     while b.step() {
         let sz = serialized_size(rec) ?? 0u64
         acc = acc.wrapping_add(sz)
+    }
+    acc
+}
+
+priv fn make_golden_frames(count: u64) -> Vec<GoldenStackFrame> {
+    let out = Vec.with_capacity<GoldenStackFrame>(count)
+    for i in 0..count {
+        out.push(GoldenStackFrame {
+            class_name: .Some("io.github.vigoo.desert.golden.TestModel1$"),
+            method_name: .Some("example1"),
+            file_name: .Some("TestModel1.scala"),
+            line_number: (60 + i).to_i32(),
+        })
+    }
+    out
+}
+
+priv fn make_golden_model() -> GoldenModel {
+    let arr = Vec.with_capacity<i64>(30000)
+    for i in 0..30000u64 {
+        arr.push((i + 1).to_i64())
+    }
+    let vec = Vec.with_capacity<GoldenListElem1>(100)
+    for i in 1..101u64 {
+        vec.push(GoldenListElem1 { id: "$i" })
+    }
+    let set = Set.new<str>()
+    set.insert("hello")
+    set.insert("world")
+    let uuid1 = std.Uuid.parse("d90c4285-544d-424d-885c-3940fe00883d") ?? std.Uuid.nil()
+    let uuid2 = std.Uuid.parse("0ca26648-edee-4a2d-bd88-eebf92d19c30") ?? std.Uuid.nil()
+    let opt_map = Map.new<str, GoldenListElem2>()
+    opt_map.insert("first", .First { elem: GoldenListElem1 { id: "1st" } })
+    opt_map.insert("second", .Second { uuid: uuid2, desc: .None, cached: .None })
+    opt_map.insert("third", .Second { uuid: uuid2, desc: .Some("some description"), cached: .None })
+    let cause = GoldenThrowable {
+        class_name: "java.lang.IllegalArgumentException",
+        message: "param should not be negative",
+        stack_trace: make_golden_frames(16),
+        cause: .None,
+    }
+    GoldenModel {
+        byte: -10i8,
+        short: 10000i16,
+        int: -2000000000i32,
+        long: 100000000001i64,
+        float: 3.14f32,
+        double: 0.1234e-10f64,
+        boolean: false,
+        unit: (),
+        string: "Example data set",
+        uuid: uuid1,
+        exception: GoldenThrowable {
+            class_name: "java.lang.RuntimeException",
+            message: "Example exception",
+            stack_trace: make_golden_frames(16),
+            cause: .Some(Box.new(move cause)),
+        },
+        list: [
+            GoldenListElem1 { id: "a" },
+            GoldenListElem1 { id: "aa" },
+            GoldenListElem1 { id: "aaa" },
+        ],
+        array: move arr,
+        vector: move vec,
+        set: move set,
+        either: .Ok(true),
+        tried: .Ok(.First { elem: GoldenListElem1 { id: "" } }),
+        option: .Some(move opt_map),
+    }
+}
+
+pub fn bench_golden_serialize(mut b: std.perf.Bencher) -> u64 {
+    let model = make_golden_model()
+    let acc: u64 = 0
+    while b.step() {
+        let out = serialize(model) ?? []
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+pub fn bench_golden_deserialize(mut b: std.perf.Bencher) -> u64 {
+    let model = make_golden_model()
+    let wire = serialize(model) ?? []
+    let wv = wire.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        if (try deserialize<GoldenModel>(wv)).ok() is .Some(back) {
+            acc = acc.wrapping_add(back.array.len())
+        }
     }
     acc
 }

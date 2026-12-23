@@ -257,7 +257,16 @@ pub fn read_constructor_idx(bytes: [u8], mut ctx: DeserializationContext) -> u32
 }
 
 /// Read an enum's version byte (currently must be 0) and constructor index.
+@inline
 pub fn read_enum_header(bytes: [u8], mut ctx: DeserializationContext) -> u32 fails { Error } {
+    let pos = ctx.input.pos()
+    if ctx.input.remaining() >= 2 && bytes[pos] == 0u8 {
+        let b1 = bytes[pos + 1]
+        if b1 < 0x80u8 {
+            ctx.input.skip_bytes(2)?
+            return b1.to_u32()
+        }
+    }
     let ver = ctx.read_u8(bytes)?
     if ver != 0u8 {
         fail .DeserializationFailure { message: "Unsupported enum version: $ver" }

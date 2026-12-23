@@ -14,7 +14,7 @@ impl BinaryCodec for std.time.Weekday {
             .Sat => 6i8,
             .Sun => 7i8,
         }
-        ctx.write_i8(code)?
+        ctx.write_i8(code)
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Weekday fails { Error } {
         let code = ctx.read_i8(bytes)?
@@ -31,9 +31,9 @@ impl BinaryCodec for std.time.Weekday {
 
 impl BinaryCodec for std.time.Date {
     fn serialize(d: std.time.Date, mut ctx: SerializationContext) fails { Error } {
-        ctx.write_var_u32(d.year.to_u32())?
-        ctx.write_u8(d.month)?
-        ctx.write_u8(d.day)?
+        ctx.write_var_u32(d.year.to_u32())
+        ctx.write_u8(d.month)
+        ctx.write_u8(d.day)
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Date fails { Error } {
         let year = ctx.read_var_u32(bytes)?.to_i32()
@@ -53,10 +53,10 @@ impl BinaryCodec for std.time.Date {
 
 impl BinaryCodec for std.time.TimeOfDay {
     fn serialize(t: std.time.TimeOfDay, mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(t.hour)?
-        ctx.write_u8(t.minute)?
-        ctx.write_u8(t.second)?
-        ctx.write_var_u32(t.nano)?
+        ctx.write_u8(t.hour)
+        ctx.write_u8(t.minute)
+        ctx.write_u8(t.second)
+        ctx.write_var_u32(t.nano)
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.TimeOfDay fails { Error } {
         let raw_h = ctx.read_u8(bytes)?
@@ -100,8 +100,8 @@ impl BinaryCodec for std.time.Timestamp {
         let r = t.ns % NANOS_PER_SEC
         let secs = if r < 0 { q - 1 } else { q }
         let nanos = if r < 0 { r + NANOS_PER_SEC } else { r }
-        ctx.write_i64(secs)?
-        ctx.write_u32(nanos.to_u32())?
+        ctx.write_i64(secs)
+        ctx.write_u32(nanos.to_u32())
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Timestamp fails { Error } {
         let secs = ctx.read_i64(bytes)?

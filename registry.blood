@@ -85,7 +85,7 @@ pub fn TypeRegistry.write_unknown<T: BinaryCodec>(
     mut ctx: SerializationContext,
 ) fails { Error } {
     let id = reg.id_of(type_name)?
-    ctx.write_var_u32(id)?
+    ctx.write_var_u32(id)
     BinaryCodec.serialize(value, mut ctx)?
 }
 
@@ -134,7 +134,7 @@ pub fn write_unknown<T: BinaryCodec>(
     mut ctx: SerializationContext,
 ) needs { TypeRegistryService } fails { Error } {
     let id = TypeRegistryService.id_of(type_name)?
-    ctx.write_var_u32(id)?
+    ctx.write_var_u32(id)
     BinaryCodec.serialize(value, mut ctx)?
 }
 

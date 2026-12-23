@@ -9,8 +9,8 @@ namespace desert
 
 impl BinaryCodec for std.Uuid {
     fn serialize(u: std.Uuid, mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u64(u.hi)?
-        ctx.write_u64(u.lo)?
+        ctx.write_u64(u.hi)
+        ctx.write_u64(u.lo)
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.Uuid fails { Error } {
         let hi = ctx.read_u64(bytes)?
@@ -82,7 +82,7 @@ pub fn MacAddress.new(octets: [u8; 6]) -> MacAddress {
 
 impl BinaryCodec for MacAddress {
     fn serialize(m: MacAddress, mut ctx: SerializationContext) fails { Error } {
-        ctx.write_bytes(m.octets)?
+        ctx.write_bytes(m.octets)
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> MacAddress fails { Error } {
         let s = ctx.read_bytes_view(bytes, 6)?
@@ -111,7 +111,7 @@ impl<T: BinaryCodec> BinaryCodec for NonEmptyVec<T> {
         if total > 0x7FFFFFFFu64 {
             fail .SerializationFailure { message: "NonEmptyVec too large: $total" }
         }
-        ctx.write_var_i32(total.to_i32())?
+        ctx.write_var_i32(total.to_i32())
         BinaryCodec.serialize(v.head, mut ctx)?
         for item in v.tail {
             BinaryCodec.serialize(item, mut ctx)?

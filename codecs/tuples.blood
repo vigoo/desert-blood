@@ -12,7 +12,7 @@ priv fn expect_tuple_version(bytes: [u8], mut ctx: DeserializationContext, arity
 
 impl<A: BinaryCodec, B: BinaryCodec> BinaryCodec for (A, B) {
     fn serialize(x: (A, B), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
     }
@@ -26,7 +26,7 @@ impl<A: BinaryCodec, B: BinaryCodec> BinaryCodec for (A, B) {
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec> BinaryCodec for (A, B, C) {
     fn serialize(x: (A, B, C), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -42,7 +42,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec> BinaryCodec for (A, B, C) {
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec> BinaryCodec for (A, B, C, D) {
     fn serialize(x: (A, B, C, D), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -60,7 +60,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec> BinaryCodec
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec> BinaryCodec for (A, B, C, D, E) {
     fn serialize(x: (A, B, C, D, E), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -80,7 +80,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec> BinaryCodec for (A, B, C, D, E, F) {
     fn serialize(x: (A, B, C, D, E, F), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -102,7 +102,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G) {
     fn serialize(x: (A, B, C, D, E, F, G), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -126,7 +126,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H) {
     fn serialize(x: (A, B, C, D, E, F, G, H), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -152,7 +152,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I) {
     fn serialize(x: (A, B, C, D, E, F, G, H, I), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -180,7 +180,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J) {
     fn serialize(x: (A, B, C, D, E, F, G, H, I, J), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -210,7 +210,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec, K: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J, K) {
     fn serialize(x: (A, B, C, D, E, F, G, H, I, J, K), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?
@@ -242,7 +242,7 @@ impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCo
 
 impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec, K: BinaryCodec, L: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J, K, L) {
     fn serialize(x: (A, B, C, D, E, F, G, H, I, J, K, L), mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(x.0, mut ctx)?
         BinaryCodec.serialize(x.1, mut ctx)?
         BinaryCodec.serialize(x.2, mut ctx)?

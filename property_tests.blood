@@ -62,8 +62,8 @@ test "property: all integer and varint roundtrips" (seed: u64, mut t: std.Tape) 
 
     // Varint roundtrip
     let ctx = SerializationContext.new(Options.default())
-    ctx.write_var_u32(b)?
-    ctx.write_var_i32(a)?
+    ctx.write_var_u32(b)
+    ctx.write_var_i32(a)
     let bytes = SerializationContext.into_vec(move ctx)
     let bv = bytes.view_of()
     let dctx = DeserializationContext.new(bv.len(), Options.default())

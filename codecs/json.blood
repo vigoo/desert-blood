@@ -17,33 +17,33 @@ priv const JSON_OBJECT: u8 = 9
 
 priv fn serialize_json_binary(v: std.json.Value, mut ctx: SerializationContext) fails { Error } {
     match v {
-        .Null => ctx.write_u8(JSON_NULL)?,
-        .Bool { value } => ctx.write_u8(if value { JSON_TRUE } else { JSON_FALSE })?,
+        .Null => ctx.write_u8(JSON_NULL),
+        .Bool { value } => ctx.write_u8(if value { JSON_TRUE } else { JSON_FALSE }),
         .Number { value } => {
             let opt_i: Option<i64> = try std.num.parse_i64(value.text)
             let opt_u: Option<u64> = try std.num.parse_u64(value.text)
             let opt_f: Option<f64> = try std.num.parse_f64(value.text)
             if opt_i is .Some(n) {
-                ctx.write_u8(JSON_I64)?
-                ctx.write_i64(n)?
+                ctx.write_u8(JSON_I64)
+                ctx.write_i64(n)
             } else if opt_u is .Some(n) {
-                ctx.write_u8(JSON_U64)?
-                ctx.write_u64(n)?
+                ctx.write_u8(JSON_U64)
+                ctx.write_u64(n)
             } else if opt_f is .Some(f) {
                 if std.f64.is_finite(f) {
-                    ctx.write_u8(JSON_F64)?
-                    ctx.write_f64(f)?
+                    ctx.write_u8(JSON_F64)
+                    ctx.write_f64(f)
                 } else {
-                    ctx.write_u8(JSON_DECIMAL_STRING)?
+                    ctx.write_u8(JSON_DECIMAL_STRING)
                     write_str(value.text, mut ctx)?
                 }
             } else {
-                ctx.write_u8(JSON_DECIMAL_STRING)?
+                ctx.write_u8(JSON_DECIMAL_STRING)
                 write_str(value.text, mut ctx)?
             }
         }
         .Str { value } => {
-            ctx.write_u8(JSON_STRING)?
+            ctx.write_u8(JSON_STRING)
             write_str(value, mut ctx)?
         }
         .List { items } => {
@@ -51,8 +51,8 @@ priv fn serialize_json_binary(v: std.json.Value, mut ctx: SerializationContext) 
             if len > 0x7FFFFFFFu64 {
                 fail .SerializationFailure { message: "JSON array too large: $len" }
             }
-            ctx.write_u8(JSON_ARRAY)?
-            ctx.write_var_i32(len.to_i32())?
+            ctx.write_u8(JSON_ARRAY)
+            ctx.write_var_i32(len.to_i32())
             for i in 0..len {
                 serialize_json_binary(items.get(i), mut ctx)?
             }
@@ -62,8 +62,8 @@ priv fn serialize_json_binary(v: std.json.Value, mut ctx: SerializationContext) 
             if len > 0x7FFFFFFFu64 {
                 fail .SerializationFailure { message: "JSON object too large: $len" }
             }
-            ctx.write_u8(JSON_OBJECT)?
-            ctx.write_var_i32(len.to_i32())?
+            ctx.write_u8(JSON_OBJECT)
+            ctx.write_var_i32(len.to_i32())
             for i in 0..len {
                 write_str(keys.get(i), mut ctx)?
                 serialize_json_binary(values.get(i), mut ctx)?

@@ -14,10 +14,10 @@ pub fn write_compressed(data: [u8], mut ctx: SerializationContext) fails { Error
     if compressed_len > 0xFFFFFFFFu64 {
         fail .SerializationFailure { message: "Compressed output too large: $compressed_len bytes" }
     }
-    ctx.write_var_u32(uncompressed_len.to_u32())?
-    ctx.write_var_u32(compressed_len.to_u32())?
+    ctx.write_var_u32(uncompressed_len.to_u32())
+    ctx.write_var_u32(compressed_len.to_u32())
     if compressed_len > 0 {
-        ctx.write_bytes(compressed.view_of())?
+        ctx.write_bytes(compressed.view_of())
     }
 }
 

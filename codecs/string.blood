@@ -16,9 +16,9 @@ pub fn write_str(s: str, mut ctx: SerializationContext) fails { Error } {
     if len > 0x7FFFFFFFu64 {
         fail .SerializationFailure { message: "String too long: $len bytes" }
     }
-    ctx.write_var_i32(len.to_i32())?
+    ctx.write_var_i32(len.to_i32())
     if len > 0 {
-        ctx.write_str_raw(s)?
+        ctx.write_str_raw(s)
     }
 }
 
@@ -45,7 +45,7 @@ impl BinaryCodec for str {
 /// Write a string using session-scoped deduplication.
 pub fn write_dedup_str(s: str, mut ctx: SerializationContext) fails { Error } {
     match ctx.state.store_string(s) {
-        .AlreadyStored { id } => ctx.write_var_i32(-id)?,
+        .AlreadyStored { id } => ctx.write_var_i32(-id),
         .IsNew { .. } => write_str(s, mut ctx)?,
     }
 }
@@ -91,9 +91,9 @@ pub fn write_byte_block(bytes: [u8], mut ctx: SerializationContext) fails { Erro
     if len > 0xFFFFFFFFu64 {
         fail .SerializationFailure { message: "Byte block too long: $len bytes" }
     }
-    ctx.write_var_u32(len.to_u32())?
+    ctx.write_var_u32(len.to_u32())
     if len > 0 {
-        ctx.write_bytes(bytes)?
+        ctx.write_bytes(bytes)
     }
 }
 

@@ -14,10 +14,10 @@ impl<T: BinaryCodec> BinaryCodec for Option<T> {
     fn serialize(x: Option<T>, mut ctx: SerializationContext) fails { Error } {
         match x {
             .Some(v) => {
-                ctx.write_u8(1u8)?
+                ctx.write_u8(1u8)
                 BinaryCodec.serialize(v, mut ctx)?
             }
-            .None => ctx.write_u8(0u8)?,
+            .None => ctx.write_u8(0u8),
         }
     }
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Option<T> fails { Error } {
@@ -34,11 +34,11 @@ impl<T: BinaryCodec, E: BinaryCodec> BinaryCodec for Result<T, E> {
     fn serialize(x: Result<T, E>, mut ctx: SerializationContext) fails { Error } {
         match x {
             .Ok(v) => {
-                ctx.write_u8(1u8)?
+                ctx.write_u8(1u8)
                 BinaryCodec.serialize(v, mut ctx)?
             }
             .Err(e) => {
-                ctx.write_u8(0u8)?
+                ctx.write_u8(0u8)
                 BinaryCodec.serialize(e, mut ctx)?
             }
         }
@@ -59,7 +59,10 @@ impl<T: BinaryCodec> BinaryCodec for Vec<T> {
         if len > 0x7FFFFFFFu64 {
             fail .SerializationFailure { message: "Collection too long: $len elements" }
         }
-        ctx.write_var_i32(len.to_i32())?
+        ctx.write_var_i32(len.to_i32())
+        if len > 0 {
+            ctx.reserve(len)
+        }
         for item in x {
             BinaryCodec.serialize(item, mut ctx)?
         }
@@ -89,12 +92,12 @@ impl<T: BinaryCodec> BinaryCodec for Vec<T> {
 /// Serialize a sequence in desert's unknown-size streaming format:
 /// `var_i32(-1)` followed by `0x01` + item for each element, terminated by `0x00`.
 pub fn write_unknown_size<T: BinaryCodec>(items: Vec<T>, mut ctx: SerializationContext) fails { Error } {
-    ctx.write_var_i32(-1i32)?
+    ctx.write_var_i32(-1i32)
     for item in items {
-        ctx.write_u8(1u8)?
+        ctx.write_u8(1u8)
         BinaryCodec.serialize(item, mut ctx)?
     }
-    ctx.write_u8(0u8)?
+    ctx.write_u8(0u8)
 }
 
 impl<K: std.Eq + std.Hash + BinaryCodec, V: BinaryCodec> BinaryCodec for Map<K, V> {
@@ -103,11 +106,11 @@ impl<K: std.Eq + std.Hash + BinaryCodec, V: BinaryCodec> BinaryCodec for Map<K, 
         if len > 0x7FFFFFFFu64 {
             fail .SerializationFailure { message: "Map too large: $len entries" }
         }
-        ctx.write_var_i32(len.to_i32())?
+        ctx.write_var_i32(len.to_i32())
         let ks = x.keys_view()
         let vs = x.values_view()
         for i in 0..len {
-            ctx.write_u8(0u8)?
+            ctx.write_u8(0u8)
             BinaryCodec.serialize(ks[i], mut ctx)?
             BinaryCodec.serialize(vs[i], mut ctx)?
         }
@@ -149,12 +152,12 @@ impl<K: std.Eq + std.Hash + BinaryCodec, V: BinaryCodec> BinaryCodec for std.Ord
         if len > 0x7FFFFFFFu64 {
             fail .SerializationFailure { message: "OrderedMap too large: $len entries" }
         }
-        ctx.write_var_i32(len.to_i32())?
+        ctx.write_var_i32(len.to_i32())
         let err: Option<Error> = .None
         x.for_each { k, v =>
             if err is .None {
                 let r: Result<(), Error> = try {
-                    ctx.write_u8(0u8)?
+                    ctx.write_u8(0u8)
                     BinaryCodec.serialize(k, mut ctx)?
                     BinaryCodec.serialize(v, mut ctx)?
                 }
@@ -204,7 +207,7 @@ impl<T: std.Eq + std.Hash + BinaryCodec> BinaryCodec for Set<T> {
         if len > 0x7FFFFFFFu64 {
             fail .SerializationFailure { message: "Set too large: $len elements" }
         }
-        ctx.write_var_i32(len.to_i32())?
+        ctx.write_var_i32(len.to_i32())
         for item in x.items_view() {
             BinaryCodec.serialize(item, mut ctx)?
         }

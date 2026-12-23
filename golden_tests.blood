@@ -15,11 +15,11 @@ struct GoldenStackFrame {
 impl BinaryCodec for GoldenStackFrame {
     @overflow(wrap)
     fn serialize(f: GoldenStackFrame, mut ctx: SerializationContext) fails { Error } {
-        ctx.write_u8(0u8)?
+        ctx.write_u8(0u8)
         BinaryCodec.serialize(f.class_name, mut ctx)?
         BinaryCodec.serialize(f.method_name, mut ctx)?
         BinaryCodec.serialize(f.file_name, mut ctx)?
-        ctx.write_var_u32(f.line_number.to_u32())?
+        ctx.write_var_u32(f.line_number.to_u32())
     }
     @overflow(wrap)
     fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> GoldenStackFrame fails { Error } {

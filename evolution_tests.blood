@@ -19,7 +19,7 @@ fn evolved_point_meta() -> AdtMetadata fails { Error } {
 impl BinaryCodec for EvolvedPoint {
     fn serialize(p: EvolvedPoint, mut ctx: SerializationContext) fails { Error } {
         let meta = evolved_point_meta()?
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "x", p.x, mut ctx)?
         w.write_field(meta, "y", p.y, mut ctx)?
         w.finish(meta, mut ctx)?
@@ -71,7 +71,7 @@ struct RecV3 { b: Option<str>, c: i32 }
 impl BinaryCodec for RecV0 {
     fn serialize(r: RecV0, mut ctx: SerializationContext) fails { Error } {
         let meta = AdtMetadata.v0()
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "a", r.a, mut ctx)?
         w.write_field(meta, "b", r.b, mut ctx)?
         w.finish(meta, mut ctx)?
@@ -89,7 +89,7 @@ impl BinaryCodec for RecV0 {
 impl BinaryCodec for RecV1 {
     fn serialize(r: RecV1, mut ctx: SerializationContext) fails { Error } {
         let meta = AdtMetadata.new([.InitialVersion, .FieldAdded { name: "c" }])?
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "a", r.a, mut ctx)?
         w.write_field(meta, "b", r.b, mut ctx)?
         w.write_field(meta, "c", r.c, mut ctx)?
@@ -109,7 +109,7 @@ impl BinaryCodec for RecV1 {
 impl BinaryCodec for RecV2 {
     fn serialize(r: RecV2, mut ctx: SerializationContext) fails { Error } {
         let meta = AdtMetadata.new([.InitialVersion, .FieldAdded { name: "c" }, .FieldMadeOptional { name: "b" }])?
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "a", r.a, mut ctx)?
         w.write_field(meta, "b", r.b, mut ctx)?
         w.write_field(meta, "c", r.c, mut ctx)?
@@ -134,7 +134,7 @@ impl BinaryCodec for RecV3 {
             .FieldMadeOptional { name: "b" },
             .FieldRemoved { name: "a" },
         ])?
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "b", r.b, mut ctx)?
         w.write_field(meta, "c", r.c, mut ctx)?
         w.finish(meta, mut ctx)?
@@ -203,7 +203,7 @@ struct ReaddV2 { x: str, keep: i32 }
 impl BinaryCodec for ReaddV0 {
     fn serialize(r: ReaddV0, mut ctx: SerializationContext) fails { Error } {
         let meta = AdtMetadata.v0()
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "x", r.x, mut ctx)?
         w.write_field(meta, "keep", r.keep, mut ctx)?
         w.finish(meta, mut ctx)?
@@ -221,7 +221,7 @@ impl BinaryCodec for ReaddV0 {
 impl BinaryCodec for ReaddV2 {
     fn serialize(r: ReaddV2, mut ctx: SerializationContext) fails { Error } {
         let meta = AdtMetadata.new([.InitialVersion, .FieldRemoved { name: "x" }, .FieldAdded { name: "x" }])?
-        let w = AdtWriter.new(meta, mut ctx)?
+        let w = AdtWriter.new(meta, mut ctx)
         w.write_field(meta, "x", r.x, mut ctx)?
         w.write_field(meta, "keep", r.keep, mut ctx)?
         w.finish(meta, mut ctx)?

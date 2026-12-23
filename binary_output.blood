@@ -14,12 +14,14 @@ pub trait BinaryOutput {
 }
 
 /// ZigZag-encode a signed 32-bit integer into `u32`.
+@inline
 @overflow(wrap)
 pub fn zigzag_encode_i32(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)).to_u32()
 }
 
 /// ZigZag-decode a `u32` back into a signed 32-bit integer.
+@inline
 @overflow(wrap)
 pub fn zigzag_decode_i32(raw: u32) -> i32 {
     let mask = if (raw & 1u32) == 1u32 { 0xFFFFFFFFu32 } else { 0u32 }
@@ -27,6 +29,7 @@ pub fn zigzag_decode_i32(raw: u32) -> i32 {
 }
 
 /// Compute the encoded byte length of a base-128 `var_u32` (1..=5 bytes).
+@inline
 pub fn var_u32_len(value: u32) -> u64 {
     if value < 0x80u32 {
         1
@@ -41,9 +44,9 @@ pub fn var_u32_len(value: u32) -> u64 {
     }
 }
 
-/// Append a base-128 `var_u32` directly into a `std.bytes.Bytes` buffer.
+@cold
 @overflow(wrap)
-pub fn push_var_u32(mut buf: std.bytes.Bytes, value: u32) {
+priv fn push_var_u32_slow(mut buf: std.bytes.Bytes, value: u32) {
     let v = value
     while v >= 0x80u32 {
         buf.push_byte(((v & 0x7Fu32) | 0x80u32).to_u8())
@@ -52,7 +55,19 @@ pub fn push_var_u32(mut buf: std.bytes.Bytes, value: u32) {
     buf.push_byte(v.to_u8())
 }
 
+/// Append a base-128 `var_u32` directly into a `std.bytes.Bytes` buffer.
+@inline
+@overflow(wrap)
+pub fn push_var_u32(mut buf: std.bytes.Bytes, value: u32) {
+    if value < 0x80u32 {
+        buf.push_byte(value.to_u8())
+        return
+    }
+    push_var_u32_slow(mut buf, value)
+}
+
 /// Append a ZigZag `var_i32` directly into a `std.bytes.Bytes` buffer.
+@inline
 pub fn push_var_i32(mut buf: std.bytes.Bytes, value: i32) {
     push_var_u32(mut buf, zigzag_encode_i32(value))
 }

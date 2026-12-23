@@ -359,7 +359,7 @@ priv fn build_record_serialize(
         let stmts: Vec<std.meta.Expr> = []
         let z = mk_u8(mut b, 0u8)
         let w0 = mk_call(mut b, s.uses[USE_WRITE_U8], [mk_arg(.Inout, ctx_expr), mk_arg(.Read, z)])
-        stmts.push(mk_prop(mut b, w0))
+        stmts.push(w0)
         for i in 0..fields.len() {
             let f = fields[i]
             if std.meta.attr_bool(f.attrs, "transient")? {
@@ -382,17 +382,14 @@ priv fn build_record_serialize(
     let layout = compile_layout(fields, steps)?
     let writer_ty = std.meta.push_ty(mut b, .Named { def: s.uses[USE_WRITER_TY], args: [] })
     let w_local = mk_local(mut b, "__desert_w")
-    let w_new = mk_prop(
+    let w_new = mk_call(
         mut b,
-        mk_call(
-            mut b,
-            s.uses[USE_WRITER_NEW_FAST],
-            [
-                mk_arg(.Read, mk_u8(mut b, layout.version)),
-                mk_arg(.Read, mk_u64(mut b, layout.chunk_count)),
-                mk_arg(.Inout, ctx_expr),
-            ],
-        ),
+        s.uses[USE_WRITER_NEW_FAST],
+        [
+            mk_arg(.Read, mk_u8(mut b, layout.version)),
+            mk_arg(.Read, mk_u64(mut b, layout.chunk_count)),
+            mk_arg(.Inout, ctx_expr),
+        ],
     )
 
     let stmts: Vec<std.meta.Expr> = []
@@ -430,20 +427,20 @@ priv fn build_record_serialize(
                 s.uses[USE_WRITER_HDR_OPT],
                 [mk_arg(.Read, mk_i8(mut b, pos_byte)), mk_arg(.Inout, ctx_expr)],
             ),
-            .Removed { field_name } => mk_call(
+            .Removed { field_name } => mk_prop(
                 mut b,
-                s.uses[USE_WRITER_HDR_REM],
-                [mk_arg(.Read, mk_str(mut b, field_name)), mk_arg(.Inout, ctx_expr)],
+                mk_call(
+                    mut b,
+                    s.uses[USE_WRITER_HDR_REM],
+                    [mk_arg(.Read, mk_str(mut b, field_name)), mk_arg(.Inout, ctx_expr)],
+                ),
             ),
         }
-        stmts.push(mk_prop(mut b, he))
+        stmts.push(he)
     }
 
     // Flush chunks
-    let flush = mk_prop(
-        mut b,
-        mk_call(mut b, s.uses[USE_WRITER_FLUSH], [mk_arg(.Read, w_local), mk_arg(.Inout, ctx_expr)]),
-    )
+    let flush = mk_call(mut b, s.uses[USE_WRITER_FLUSH], [mk_arg(.Read, w_local), mk_arg(.Inout, ctx_expr)])
     stmts.push(flush)
     let u = std.meta.unit(mut b)
     let inner_body = mk_block(mut b, move stmts, true, u)
@@ -799,10 +796,7 @@ priv fn derive_codec_impl(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
                 } else {
                     let idx_e = mk_u32(mut b, eff_idx)
                     eff_idx += 1
-                    let write_ctor = mk_prop(
-                        mut b,
-                        mk_call(mut b, s.uses[USE_WRITE_CTOR], [mk_arg(.Read, idx_e), mk_arg(.Inout, ctx_p)]),
-                    )
+                    let write_ctor = mk_call(mut b, s.uses[USE_WRITE_CTOR], [mk_arg(.Read, idx_e), mk_arg(.Inout, ctx_p)])
                     if v_transparent {
                         if v.fields.len() == 0 {
                             write_ctor
@@ -835,14 +829,7 @@ priv fn derive_codec_impl(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
                 let u_guard = std.meta.unit(mut b)
                 arms.push(std.meta.MatchArm { pat, has_guard: false, guard: u_guard, body: arm_body })
             }
-            let z = mk_u8(mut b, 0u8)
-            let write_enum_ver = mk_prop(
-                mut b,
-                mk_call(mut b, s.uses[USE_WRITE_U8], [mk_arg(.Inout, ctx_p), mk_arg(.Read, z)]),
-            )
-            let match_e = std.meta.push_expr(mut b, .Match { scrutinee: x_p, arms: move arms })
-            let u = std.meta.unit(mut b)
-            mk_block(mut b, [write_enum_ver, match_e], true, u)
+            std.meta.push_expr(mut b, .Match { scrutinee: x_p, arms: move arms })
         }
         _ => fail std.meta.Refused { field: "", reason: "desert.BinaryCodec can only be derived on structs and enums" },
     }

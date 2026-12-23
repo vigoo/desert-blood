@@ -127,16 +127,16 @@ pub fn SerializedEvolutionStep.serialize(
     mut ctx: SerializationContext,
 ) fails { Error } {
     match step {
-        .FieldAddedToNewChunk { size } => ctx.write_var_i32(size)?,
+        .FieldAddedToNewChunk { size } => ctx.write_var_i32(size),
         .FieldMadeOptionalStep { position } => {
-            ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)?
-            ctx.write_i8(position.to_byte())?
+            ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)
+            ctx.write_i8(position.to_byte())
         }
         .FieldRemovedStep { field_name } => {
-            ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)?
+            ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)
             write_dedup_str(field_name, mut ctx)?
         }
-        .UnknownStep => ctx.write_var_i32(EVOLUTION_STEP_UNKNOWN)?,
+        .UnknownStep => ctx.write_var_i32(EVOLUTION_STEP_UNKNOWN),
     }
 }
 

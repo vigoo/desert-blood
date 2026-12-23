@@ -15,8 +15,8 @@ pub struct AdtWriter {
 }
 
 /// Start writing a version-0 record: writes `0x00` immediately.
-pub fn AdtWriter.new_v0(mut ctx: SerializationContext) -> AdtWriter fails { Error } {
-    ctx.write_u8(0u8)?
+pub fn AdtWriter.new_v0(mut ctx: SerializationContext) -> AdtWriter {
+    ctx.write_u8(0u8)
     AdtWriter {
         is_v0: true,
         buffers: [],
@@ -27,11 +27,11 @@ pub fn AdtWriter.new_v0(mut ctx: SerializationContext) -> AdtWriter fails { Erro
 
 /// Start writing a record described by `metadata`.
 /// Uses the zero-allocation V0 path automatically when `metadata.version == 0`.
-pub fn AdtWriter.new(metadata: AdtMetadata, mut ctx: SerializationContext) -> AdtWriter fails { Error } {
+pub fn AdtWriter.new(metadata: AdtMetadata, mut ctx: SerializationContext) -> AdtWriter {
     if metadata.version == 0u8 {
-        return AdtWriter.new_v0(mut ctx)?
+        return AdtWriter.new_v0(mut ctx)
     }
-    ctx.write_u8(metadata.version)?
+    ctx.write_u8(metadata.version)
     let chunk_count = metadata.evolution_steps.len()
     let buffers = Vec.with_capacity<Option<std.bytes.Bytes>>(chunk_count)
     for _i in 0..chunk_count {
@@ -105,8 +105,21 @@ pub fn AdtWriter.write_field<T: BinaryCodec>(
 }
 
 /// Write a coproduct constructor index to `ctx`.
-pub fn write_constructor_idx(constructor_idx: u32, mut ctx: SerializationContext) fails { Error } {
-    ctx.write_var_u32(constructor_idx)?
+@inline
+pub fn write_constructor_idx(constructor_idx: u32, mut ctx: SerializationContext) {
+    ctx.write_var_u32(constructor_idx)
+}
+
+/// Write a version-0 enum header (`0x00` + `var_u32(constructor_idx)`) in one fused write
+/// when `constructor_idx < 128`.
+@inline
+pub fn write_enum_header(constructor_idx: u32, mut ctx: SerializationContext) {
+    if constructor_idx < 0x80u32 {
+        ctx.write_u16(constructor_idx.to_u16())
+    } else {
+        ctx.write_u8(0u8)
+        ctx.write_var_u32(constructor_idx)
+    }
 }
 
 /// Emit the evolution header and chunk payloads (no-op for V0 records).
@@ -153,7 +166,7 @@ pub fn AdtWriter.finish(
     for v in 0..w.buffers.len() {
         if w.buffers[v] is .Some(b) {
             if b.len() > 0 {
-                ctx.write_bytes(b.view_of())?
+                ctx.write_bytes(b.view_of())
             }
         }
     }
@@ -164,8 +177,8 @@ pub fn AdtWriter.new_fast(
     version: u8,
     chunk_count: u64,
     mut ctx: SerializationContext,
-) -> AdtWriter fails { Error } {
-    ctx.write_u8(version)?
+) -> AdtWriter {
+    ctx.write_u8(version)
     let buffers = Vec.with_capacity<Option<std.bytes.Bytes>>(chunk_count)
     for _i in 0..chunk_count {
         buffers.push(.None)
@@ -209,32 +222,32 @@ pub fn AdtWriter.write_header_chunk_size(
     w: AdtWriter,
     chunk: u64,
     mut ctx: SerializationContext,
-) fails { Error } {
+) {
     let sz: i32 = match w.buffers[chunk] {
         .Some(b) => b.len().to_i32(),
         .None => 0i32,
     }
-    ctx.write_var_i32(sz)?
+    ctx.write_var_i32(sz)
 }
 
 /// Emit a single `FieldMadeOptional` header entry with a compile-time-computed `pos_byte`.
-pub fn write_header_made_optional(pos_byte: i8, mut ctx: SerializationContext) fails { Error } {
-    ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)?
-    ctx.write_i8(pos_byte)?
+pub fn write_header_made_optional(pos_byte: i8, mut ctx: SerializationContext) {
+    ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)
+    ctx.write_i8(pos_byte)
 }
 
 /// Emit a single `FieldRemoved` / `FieldMadeTransient` header entry.
 pub fn write_header_removed(field_name: str, mut ctx: SerializationContext) fails { Error } {
-    ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)?
+    ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)
     write_dedup_str(field_name, mut ctx)?
 }
 
 /// Write all accumulated chunk buffers to `ctx` in version order.
-pub fn AdtWriter.flush_chunks(w: AdtWriter, mut ctx: SerializationContext) fails { Error } {
+pub fn AdtWriter.flush_chunks(w: AdtWriter, mut ctx: SerializationContext) {
     for v in 0..w.buffers.len() {
         if w.buffers[v] is .Some(b) {
             if b.len() > 0 {
-                ctx.write_bytes(b.view_of())?
+                ctx.write_bytes(b.view_of())
             }
         }
     }

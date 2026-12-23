@@ -69,7 +69,7 @@ test "adversarial: corrupt DEFLATE block fails cleanly" {
 test "adversarial: huge claimed Vec count does not OOM before hitting EOF" {
     // var_i32(1000000000) followed by 0 element bytes
     let ctx = SerializationContext.new(Options.default())
-    ctx.write_var_i32(1000000000i32)?
+    ctx.write_var_i32(1000000000i32)
     let wire = SerializationContext.into_vec(move ctx)
     let res = try deserialize_exhaustive<Vec<i32>>(wire.view_of())
     assert res is .Err(.InputEndedUnexpectedly)

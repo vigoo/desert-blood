@@ -10,11 +10,11 @@ fn assert_bytes_eq(got: [u8], want: [u8]) needs { std.test.Asserts } {
 test "varint encoding and decoding matches wire spec" {
     // var_u32 examples: 0 -> 00 | 127 -> 7f | 128 -> 80 01 | 16383 -> ff 7f
     let ctx = SerializationContext.new(Options.default())
-    ctx.write_var_u32(0u32)?
-    ctx.write_var_u32(127u32)?
-    ctx.write_var_u32(128u32)?
-    ctx.write_var_u32(16383u32)?
-    ctx.write_var_u32(0xFFFFFFFFu32)?
+    ctx.write_var_u32(0u32)
+    ctx.write_var_u32(127u32)
+    ctx.write_var_u32(128u32)
+    ctx.write_var_u32(16383u32)
+    ctx.write_var_u32(0xFFFFFFFFu32)
     let out = SerializationContext.into_vec(move ctx)
     assert_bytes_eq(out.view_of(), [0x00u8, 0x7Fu8, 0x80u8, 0x01u8, 0xFFu8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x0Fu8])
 
@@ -29,12 +29,12 @@ test "varint encoding and decoding matches wire spec" {
 
     // var_i32 examples: 10 -> 14 | -1 -> 01 | -64 -> 7f | -2 -> 03
     let ictx = SerializationContext.new(Options.default())
-    ictx.write_var_i32(10i32)?
-    ictx.write_var_i32(-1i32)?
-    ictx.write_var_i32(-64i32)?
-    ictx.write_var_i32(-2i32)?
-    ictx.write_var_i32(std.i32.MIN)?
-    ictx.write_var_i32(std.i32.MAX)?
+    ictx.write_var_i32(10i32)
+    ictx.write_var_i32(-1i32)
+    ictx.write_var_i32(-64i32)
+    ictx.write_var_i32(-2i32)
+    ictx.write_var_i32(std.i32.MIN)
+    ictx.write_var_i32(std.i32.MAX)
     let iout = SerializationContext.into_vec(move ictx)
     assert iout[0] == 0x14u8
     assert iout[1] == 0x01u8
