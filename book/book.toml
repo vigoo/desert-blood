@@ -8,4 +8,4 @@ title = "desert-blood"
 additional-css = ["src/styles.css"]
 
 [preprocessor.desert]
-command = "../book_gen/mdbook-desert"
+command = "mdbook-desert"

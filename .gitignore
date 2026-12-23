@@ -7,3 +7,4 @@
 *.o
 *.obj
 /desert_blood
+book_gen/mdbook-desert

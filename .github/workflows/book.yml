@@ -38,7 +38,7 @@ jobs:
           mdbook-version: 'latest'
 
       - name: Build mdBook
-        run: mdbook build book
+        run: PATH="$PWD/book_gen:$PATH" mdbook build book
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/master' && github.event_name == 'push'
