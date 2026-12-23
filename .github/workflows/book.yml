@@ -28,8 +28,9 @@ jobs:
           sh install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Check, test, and lint workspace
+      - name: Fetch dependencies, check, test, and lint workspace
         run: |
+          blood pkg fetch
           blood check
           blood test
           blood lint
