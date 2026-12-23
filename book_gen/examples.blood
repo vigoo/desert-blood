@@ -34,7 +34,7 @@ pub enum DocEvent {
     Moved { x: i32, y: i32 }
 }
 
-@derive(Eq, Show, desert.BinaryCodec)
+@derive(Copy, Eq, Show, desert.BinaryCodec)
 pub struct PointV1 {
     pub x: i32
     pub y: i32
@@ -57,7 +57,7 @@ pub struct PointV3 {
     pub y: i32
 }
 
-@derive(Eq, Show, desert.BinaryCodec)
+@derive(Copy, Eq, Show, desert.BinaryCodec)
 @desert.BinaryCodec(evolution: "added(label), made_optional(label), removed(label)")
 pub struct PointV4 {
     pub x: i32

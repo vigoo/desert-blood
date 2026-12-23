@@ -10,7 +10,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } {
     while true {
         chunk.clear()
         let n = std.sys.Stdio.read_in(mut chunk) catch {
-            _ => break,
+            e => {
+                std.sys.Stdio.eprintln("desert book_gen stdin error: $e")
+                return
+            }
         }
         if n == 0u64 {
             break
@@ -26,7 +29,9 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } {
     }
     match preprocess_mdbook_json(input, examples) {
         .Ok(out) => {
-            let _ = try std.sys.Stdio.write_out(out)
+            std.sys.Stdio.write_out(out) catch {
+                e => std.sys.Stdio.eprintln("desert book_gen stdout error: $e"),
+            }
         }
         .Err(msg) => {
             std.sys.Stdio.eprintln("desert book_gen error: $msg")
