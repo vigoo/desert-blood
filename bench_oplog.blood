@@ -1,0 +1,255 @@
+namespace desert
+
+// Macro benchmark model: 8-case `OplogEntry` enum with `sorted_constructors`
+// and recursive 22-case `OplogValue` tree, derived via `@derive(desert.BinaryCodec)`.
+
+@derive(Copy, Eq, desert.BinaryCodec)
+@desert.BinaryCodec(transparent)
+pub struct OplogTimestamp {
+    pub millis: u64
+}
+
+@derive(Copy, Eq, desert.BinaryCodec)
+pub struct OplogTemplateId {
+    pub uuid: std.Uuid
+}
+
+@derive(Eq, desert.BinaryCodec)
+pub struct OplogWorkerId {
+    pub template_id: OplogTemplateId
+    pub worker_name: str
+}
+
+@derive(Eq, desert.BinaryCodec)
+pub struct OplogPromiseId {
+    pub worker_id: OplogWorkerId
+    pub oplog_idx: i32
+}
+
+@derive(Copy, Eq, desert.BinaryCodec)
+@desert.BinaryCodec(sorted_constructors)
+pub enum OplogWrappedFnType {
+    ReadLocal
+    ReadRemote
+    WriteLocal
+    WriteRemote
+}
+
+@derive(Copy, Eq, desert.BinaryCodec)
+@desert.BinaryCodec(sorted_constructors)
+pub enum OplogCallingConvention {
+    Component
+    Stdio
+    StdioEventloop
+}
+
+@derive(Eq, desert.BinaryCodec)
+pub struct OplogInvocationKey {
+    pub value: str
+}
+
+@derive(Eq, desert.BinaryCodec)
+pub enum OplogValue {
+    Bool { value: bool }
+    U8 { value: u8 }
+    U16 { value: u16 }
+    U32 { value: u32 }
+    U64 { value: u64 }
+    S8 { value: i8 }
+    S16 { value: i16 }
+    S32 { value: i32 }
+    S64 { value: i64 }
+    F32 { value: f32 }
+    F64 { value: f64 }
+    Char { value: Char }
+    String { value: str }
+    List { items: Vec<OplogValue> }
+    Tuple { items: Vec<OplogValue> }
+    Record { items: Vec<OplogValue> }
+    Variant { case_idx: u32, payload: Option<Box<OplogValue>> }
+    Enum { value: u32 }
+    Flags { values: Vec<bool> }
+    Opt { value: Option<Box<OplogValue>> }
+    Res { value: Result<Option<Box<OplogValue>>, Option<Box<OplogValue>>> }
+    Handle { uri: str, resource_id: u64 }
+}
+
+@derive(desert.BinaryCodec)
+@desert.BinaryCodec(sorted_constructors)
+pub enum OplogEntry {
+    CompletePromise {
+        timestamp: OplogTimestamp
+        promise_id: OplogPromiseId
+        data: std.bytes.Bytes
+    }
+    CreatePromise {
+        timestamp: OplogTimestamp
+        promise_id: OplogPromiseId
+    }
+    Debug {
+        timestamp: OplogTimestamp
+        message: str
+    }
+    Err {
+        timestamp: OplogTimestamp
+    }
+    ExportedFunctionCompleted {
+        timestamp: OplogTimestamp
+        response: Vec<OplogValue>
+        consumed_fuel: i64
+    }
+    ExportedFunctionInvoked {
+        timestamp: OplogTimestamp
+        function_name: str
+        request: Vec<OplogValue>
+        invocation_key: Option<OplogInvocationKey>
+        calling_convention: Option<OplogCallingConvention>
+    }
+    ImportedFunctionInvoked {
+        timestamp: OplogTimestamp
+        function_name: str
+        request: std.bytes.Bytes
+        response: std.bytes.Bytes
+        wrapped_function_type: OplogWrappedFnType
+    }
+    Suspend {
+        timestamp: OplogTimestamp
+    }
+}
+
+@overflow(wrap)
+priv fn lcg_next(mut state: u64) -> u64 {
+    state = state * 6364136223846793005u64 + 1442695040888963407u64
+    state
+}
+
+priv fn gen_payload_bytes(mut rng: u64, size: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(size)
+    for _i in 0..size {
+        let r = lcg_next(mut rng)
+        b.push_byte((r >> 56).to_u8())
+    }
+    move b
+}
+
+priv fn gen_oplog_value(mut rng: u64, payload_size: u64) -> OplogValue {
+    let kind = (lcg_next(mut rng) >> 56) % 6u64
+    if kind == 0 {
+        .S64 { value: lcg_next(mut rng).to_i64() }
+    } else if kind == 1 {
+        let b = std.bytes.Bytes.with_capacity(payload_size)
+        for _i in 0..payload_size {
+            b.push_byte(97u8 + ((lcg_next(mut rng) >> 56) % 26u64).to_u8())
+        }
+        let s = std.bytes.Bytes.into_str(move b) ?? ""
+        .String { value: s }
+    } else if kind == 2 {
+        .Record { items: [.U32 { value: 42u32 }, .Bool { value: true }, .F64 { value: 3.14f64 }] }
+    } else if kind == 3 {
+        .Variant { case_idx: 2u32, payload: .Some(Box.new(OplogValue.String { value: "payload" })) }
+    } else if kind == 4 {
+        .Opt { value: .Some(Box.new(OplogValue.U64 { value: lcg_next(mut rng) })) }
+    } else {
+        .Handle { uri: "urn:worker:1", resource_id: lcg_next(mut rng) }
+    }
+}
+
+priv fn gen_oplog_entries(count: u64, payload_size: u64) -> Vec<OplogEntry> {
+    let rng: u64 = 0x123456789ABCDEF0u64
+    let out = Vec.with_capacity<OplogEntry>(count)
+    for i in 0..count {
+        let ts = OplogTimestamp { millis: 1700000000000u64 + i }
+        let kind = (lcg_next(mut rng) >> 56) % 8u64
+        let pid = OplogPromiseId {
+            worker_id: OplogWorkerId {
+                template_id: OplogTemplateId { uuid: std.Uuid { hi: lcg_next(mut rng), lo: lcg_next(mut rng) } },
+                worker_name: "worker-1",
+            },
+            oplog_idx: i.to_i32(),
+        }
+        let entry: OplogEntry = if kind == 0 {
+            .CompletePromise { timestamp: ts, promise_id: move pid, data: gen_payload_bytes(mut rng, payload_size) }
+        } else if kind == 1 {
+            .CreatePromise { timestamp: ts, promise_id: move pid }
+        } else if kind == 2 {
+            .Debug { timestamp: ts, message: "debug log line" }
+        } else if kind == 3 {
+            .Err { timestamp: ts }
+        } else if kind == 4 {
+            .ExportedFunctionCompleted {
+                timestamp: ts,
+                response: [gen_oplog_value(mut rng, payload_size)],
+                consumed_fuel: 1000i64,
+            }
+        } else if kind == 5 {
+            .ExportedFunctionInvoked {
+                timestamp: ts,
+                function_name: "golem:api/run",
+                request: [gen_oplog_value(mut rng, payload_size)],
+                invocation_key: .Some(OplogInvocationKey { value: "inv-key-1" }),
+                calling_convention: .Some(.Component),
+            }
+        } else if kind == 6 {
+            .ImportedFunctionInvoked {
+                timestamp: ts,
+                function_name: "wasi:http/send",
+                request: gen_payload_bytes(mut rng, payload_size),
+                response: gen_payload_bytes(mut rng, payload_size),
+                wrapped_function_type: .WriteRemote,
+            }
+        } else {
+            .Suspend { timestamp: ts }
+        }
+        out.push(move entry)
+    }
+    move out
+}
+
+test "OplogEntry 200-entry roundtrip smoke test" {
+    let entries = gen_oplog_entries(200, 16)
+    let wire = serialize(entries)?
+    let back = deserialize_exhaustive<Vec<OplogEntry>>(wire.view_of())?
+    assert back.len() == 200
+    let rewire = serialize(back)?
+    assert_bytes_eq(rewire.view_of(), wire.view_of())
+}
+
+pub fn bench_oplog_10k_16b_ser(mut b: std.perf.Bencher) -> u64 {
+    let entries = gen_oplog_entries(10000, 16)
+    let ctx = SerializationContext.with_capacity(1024, Options.default())
+    let acc: u64 = 0
+    while b.step() {
+        let total: u64 = 0
+        for e in entries {
+            let res = try serialize_into(e, mut ctx)
+            if res is .Ok(_) {
+                total = total.wrapping_add(ctx.size())
+            }
+        }
+        acc = acc.wrapping_add(total)
+    }
+    acc
+}
+
+pub fn bench_oplog_10k_16b_deser(mut b: std.perf.Bencher) -> u64 {
+    let entries = gen_oplog_entries(10000, 16)
+    let encoded: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(10000)
+    for e in entries {
+        encoded.push(serialize(e) ?? [])
+    }
+    let dctx = DeserializationContext.new(0, Options.default())
+    let acc: u64 = 0
+    while b.step() {
+        let count: u64 = 0
+        for w in encoded {
+            let wv = w.view_of()
+            dctx.reset(wv.len())
+            let res: Result<OplogEntry, Error> = try BinaryCodec.deserialize(wv, mut dctx)
+            if res is .Ok(_) {
+                count = count.wrapping_add(1)
+            }
+        }
+        acc = acc.wrapping_add(count)
+    }
+    acc
+}

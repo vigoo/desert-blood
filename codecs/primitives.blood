@@ -1,0 +1,107 @@
+namespace desert
+
+/// Unicode scalar value wrapper for desert `Char` wire encoding.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Char {
+    pub code_point: u32
+}
+
+pub fn Char.new(code_point: u32) -> Char {
+    Char { code_point }
+}
+
+impl BinaryCodec for () {
+    fn serialize(_x: (), mut _ctx: SerializationContext) fails { Error } {}
+    fn deserialize(_bytes: [u8], mut _ctx: DeserializationContext) -> () fails { Error } { () }
+}
+
+impl BinaryCodec for bool {
+    fn serialize(x: bool, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(if x { 1u8 } else { 0u8 })?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> bool fails { Error } {
+        ctx.read_u8(bytes)? != 0u8
+    }
+}
+
+impl BinaryCodec for u8 {
+    fn serialize(x: u8, mut ctx: SerializationContext) fails { Error } { ctx.write_u8(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> u8 fails { Error } { ctx.read_u8(bytes)? }
+}
+
+impl BinaryCodec for i8 {
+    fn serialize(x: i8, mut ctx: SerializationContext) fails { Error } { ctx.write_i8(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> i8 fails { Error } { ctx.read_i8(bytes)? }
+}
+
+impl BinaryCodec for u16 {
+    fn serialize(x: u16, mut ctx: SerializationContext) fails { Error } { ctx.write_u16(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> u16 fails { Error } { ctx.read_u16(bytes)? }
+}
+
+impl BinaryCodec for i16 {
+    fn serialize(x: i16, mut ctx: SerializationContext) fails { Error } { ctx.write_i16(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> i16 fails { Error } { ctx.read_i16(bytes)? }
+}
+
+impl BinaryCodec for u32 {
+    fn serialize(x: u32, mut ctx: SerializationContext) fails { Error } { ctx.write_u32(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> u32 fails { Error } { ctx.read_u32(bytes)? }
+}
+
+impl BinaryCodec for i32 {
+    fn serialize(x: i32, mut ctx: SerializationContext) fails { Error } { ctx.write_i32(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> i32 fails { Error } { ctx.read_i32(bytes)? }
+}
+
+impl BinaryCodec for u64 {
+    fn serialize(x: u64, mut ctx: SerializationContext) fails { Error } { ctx.write_u64(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> u64 fails { Error } { ctx.read_u64(bytes)? }
+}
+
+impl BinaryCodec for i64 {
+    fn serialize(x: i64, mut ctx: SerializationContext) fails { Error } { ctx.write_i64(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> i64 fails { Error } { ctx.read_i64(bytes)? }
+}
+
+impl BinaryCodec for f32 {
+    fn serialize(x: f32, mut ctx: SerializationContext) fails { Error } { ctx.write_f32(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> f32 fails { Error } { ctx.read_f32(bytes)? }
+}
+
+impl BinaryCodec for f64 {
+    fn serialize(x: f64, mut ctx: SerializationContext) fails { Error } { ctx.write_f64(x)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> f64 fails { Error } { ctx.read_f64(bytes)? }
+}
+
+impl BinaryCodec for Char {
+    fn serialize(x: Char, mut ctx: SerializationContext) fails { Error } {
+        let cp = x.code_point
+        if cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+            fail .UnsupportedCharacter { code_point: cp }
+        }
+        if ctx.options.chars_as_u16 {
+            if cp > 0xFFFFu32 {
+                fail .UnsupportedCharacter { code_point: cp }
+            }
+            ctx.write_u16(cp.to_u16())?
+        } else {
+            ctx.write_var_u32(cp)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Char fails { Error } {
+        if ctx.options.chars_as_u16 {
+            let unit = ctx.read_u16(bytes)?
+            if unit >= 0xD800u16 && unit <= 0xDFFFu16 {
+                fail .FailedToDecodeCharacter { unit }
+            }
+            Char { code_point: unit.to_u32() }
+        } else {
+            let cp = ctx.read_var_u32(bytes)?
+            if cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+                fail .DeserializationFailure { message: "Invalid Unicode scalar value: $cp" }
+            }
+            Char { code_point: cp }
+        }
+    }
+}

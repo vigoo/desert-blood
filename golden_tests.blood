@@ -1,0 +1,165 @@
+namespace desert
+
+// Golden test: deserializes the 242,540-byte `testdata/dataset1.bin` fixture,
+// verifies every field, and round-trips it using `@derive(desert.BinaryCodec)`.
+
+/// Stack frame codec: marker byte `0x00`, three `Option<str>`, and `var_u32(line_number)`.
+@derive(Eq, Show)
+struct GoldenStackFrame {
+    class_name: Option<str>
+    method_name: Option<str>
+    file_name: Option<str>
+    line_number: i32
+}
+
+impl BinaryCodec for GoldenStackFrame {
+    @overflow(wrap)
+    fn serialize(f: GoldenStackFrame, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(f.class_name, mut ctx)?
+        BinaryCodec.serialize(f.method_name, mut ctx)?
+        BinaryCodec.serialize(f.file_name, mut ctx)?
+        ctx.write_var_u32(f.line_number.to_u32())?
+    }
+    @overflow(wrap)
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> GoldenStackFrame fails { Error } {
+        let marker = ctx.read_u8(bytes)?
+        if marker != 0u8 {
+            fail .DeserializationFailure { message: "Unexpected stack frame marker: $marker" }
+        }
+        let class_name: Option<str> = BinaryCodec.deserialize(bytes, mut ctx)?
+        let method_name: Option<str> = BinaryCodec.deserialize(bytes, mut ctx)?
+        let file_name: Option<str> = BinaryCodec.deserialize(bytes, mut ctx)?
+        let line_number = ctx.read_var_u32(bytes)?.to_i32()
+        GoldenStackFrame { class_name, method_name, file_name, line_number }
+    }
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+struct GoldenThrowable {
+    class_name: str
+    message: str
+    stack_trace: Vec<GoldenStackFrame>
+    cause: Option<Box<GoldenThrowable>>
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+struct GoldenListElem1 {
+    id: str
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(sorted_constructors)
+enum GoldenListElem2 {
+    First { elem: GoldenListElem1 }
+
+    @desert.BinaryCodec(evolution: "made_transient(cached)")
+    Second {
+        uuid: std.Uuid
+        desc: Option<str>
+        @desert.BinaryCodec(transient)
+        cached: Option<str>
+    }
+
+    @desert.BinaryCodec(transient)
+    Third { value: str }
+}
+
+@derive(desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "made_optional(option), added(string), added(set)")
+struct GoldenModel {
+    byte: i8
+    short: i16
+    int: i32
+    long: i64
+    float: f32
+    double: f64
+    boolean: bool
+    unit: ()
+    string: str = "default string"
+    uuid: std.Uuid
+    exception: GoldenThrowable
+    list: Vec<GoldenListElem1>
+    array: Vec<i64>
+    vector: Vec<GoldenListElem1>
+    @desert.BinaryCodec(default)
+    set: Set<str>
+    either: Result<bool, str>
+    tried: Result<GoldenListElem2, GoldenThrowable>
+    option: Option<Map<str, GoldenListElem2>>
+}
+
+test "golden dataset1.bin deserializes and round-trips via @derive(BinaryCodec)" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("testdata/dataset1.bin")?
+        assert data.len() == 242540u64
+
+        let value = deserialize_exhaustive<GoldenModel>(data.view_of())?
+
+        // Scalars
+        assert value.byte == -10i8
+        assert value.short == 10000i16
+        assert value.int == -2000000000i32
+        assert value.long == 100000000001i64
+        assert value.float == 3.14f32
+        assert value.double == 0.1234e-10f64
+        assert value.boolean == false
+        assert value.string == "Example data set"
+        assert value.uuid == std.Uuid.parse("d90c4285-544d-424d-885c-3940fe00883d")?
+
+        // Exception with nested cause (16 + 16 stack frames)
+        assert value.exception.class_name == "java.lang.RuntimeException"
+        assert value.exception.message == "Example exception"
+        assert value.exception.stack_trace.len() == 16
+        assert value.exception.stack_trace[0].class_name == .Some("io.github.vigoo.desert.golden.TestModel1$")
+        assert value.exception.stack_trace[0].line_number == 67i32
+        let .Some(cause_box) = value.exception.cause else { assert false; return }
+        let cause = cause_box.get()
+        assert cause.class_name == "java.lang.IllegalArgumentException"
+        assert cause.message == "param should not be negative"
+        assert cause.stack_trace.len() == 16
+        assert cause.cause is .None
+
+        // Collections
+        assert value.list == [GoldenListElem1 { id: "a" }, GoldenListElem1 { id: "aa" }, GoldenListElem1 { id: "aaa" }]
+        assert value.array.len() == 30000
+        for i in 0..30000u64 {
+            assert value.array[i] == (i + 1).to_i64()
+        }
+        assert value.vector.len() == 100
+        assert value.vector[0].id == "1"
+        assert value.vector[99].id == "100"
+        assert value.set.len() == 2
+        assert value.set.contains("hello")
+        assert value.set.contains("world")
+        assert value.either == .Ok(true)
+        assert value.tried == .Ok(.First { elem: GoldenListElem1 { id: "" } })
+
+        // Option<Map<str, GoldenListElem2>> — present, 3 entries
+        let .Some(m) = value.option else { assert false; return }
+        assert m.len() == 3
+        assert m.get_cloned("first") == .Some(.First { elem: GoldenListElem1 { id: "1st" } })
+        let expected_uuid2 = std.Uuid.parse("0ca26648-edee-4a2d-bd88-eebf92d19c30")?
+        assert m.get_cloned("second") == .Some(.Second { uuid: expected_uuid2, desc: .None, cached: .None })
+        assert m.get_cloned("third") == .Some(.Second { uuid: expected_uuid2, desc: .Some("some description"), cached: .None })
+
+        // Full round-trip: re-serialize and deserialize again!
+        let reserialized = serialize(value)?
+        let again = deserialize_exhaustive<GoldenModel>(reserialized.view_of())?
+        assert again.byte == value.byte
+        assert again.short == value.short
+        assert again.int == value.int
+        assert again.long == value.long
+        assert again.string == value.string
+        assert again.uuid == value.uuid
+        assert again.exception == value.exception
+        assert again.list == value.list
+        assert again.array.len() == 30000
+        assert again.vector == value.vector
+        assert again.set.len() == 2
+        assert again.either == value.either
+        assert again.tried == value.tried
+        let .Some(m2) = again.option else { assert false; return }
+        assert m2.len() == 3
+    }
+}

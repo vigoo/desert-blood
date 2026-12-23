@@ -1,0 +1,83 @@
+namespace desert
+
+/// Result of registering a string in `SessionState`.
+@derive(Copy, Eq, Show)
+pub enum StoreStringResult {
+    AlreadyStored { id: i32 }
+    IsNew { id: i32 }
+}
+
+/// Per-session state shared across a single top-level serialize/deserialize call.
+///
+/// Allocated lazily on first string deduplication use — sessions that never use
+/// deduplication pay zero heap allocations.
+pub struct SessionState {
+    priv ids_by_string: Option<Map<str, i32>>
+    priv strings_by_id: Vec<str>
+    priv last_string_id: i32
+}
+
+pub fn SessionState.new() -> SessionState {
+    SessionState {
+        ids_by_string: .None,
+        strings_by_id: [],
+        last_string_id: 0,
+    }
+}
+
+/// Reset session state for reuse across calls while preserving capacity.
+pub fn SessionState.clear(mut s: SessionState) {
+    match std.mem.take(mut s.ids_by_string) {
+        .Some(m) => {
+            m.clear()
+            s.ids_by_string = .Some(move m)
+        }
+        .None => ()
+    }
+    s.strings_by_id.clear()
+    s.last_string_id = 0
+}
+
+/// Register `value` in the deduplication table.
+/// IDs are consecutive starting at 1 in first-occurrence order.
+pub fn SessionState.store_string(mut s: SessionState, value: str) -> StoreStringResult {
+    let map = match std.mem.take(mut s.ids_by_string) {
+        .Some(m) => move m,
+        .None => Map.new<str, i32>(),
+    }
+    let res = match map.get_cloned(value) {
+        .Some(id) => StoreStringResult.AlreadyStored { id },
+        .None => {
+            s.last_string_id += 1
+            let id = s.last_string_id
+            map.insert(value.clone(), id)
+            s.strings_by_id.push(value.clone())
+            StoreStringResult.IsNew { id }
+        }
+    }
+    s.ids_by_string = .Some(move map)
+    res
+}
+
+/// Register a string just read inline on the deserialization path.
+pub fn SessionState.store_read_string(mut s: SessionState, value: str) {
+    let _ = s.store_string(value)
+}
+
+/// Look up a previously stored string by its 1-based ID (O(1) vector index).
+pub fn SessionState.get_string_view(s: SessionState, id: i32) -> Option<view str> from { s } {
+    if id <= 0 {
+        return .None
+    }
+    let idx = (id - 1).to_u64()
+    s.strings_by_id.get_view(idx)
+}
+
+/// Look up a previously stored string by its 1-based ID, cloning it.
+pub fn SessionState.get_string(s: SessionState, id: i32) -> Option<str> {
+    if id <= 0 {
+        return .None
+    }
+    let idx = (id - 1).to_u64()
+    s.strings_by_id.get_cloned(idx)
+}

@@ -1,0 +1,417 @@
+namespace desert
+
+/// Byte range fencing one generation chunk on the input stream.
+@derive(Copy, Eq, Show)
+priv struct InputRegion {
+    start: u64
+    size: u64
+}
+
+/// Reader for version-0 and evolved records implementing desert's bidirectional
+/// schema compatibility matrix.
+pub struct AdtReader {
+    priv stored_version: i32
+    priv made_optional_at: Option<Map<i8, i32>>
+    priv removed_at: Option<Map<str, i32>>
+    priv inputs: Option<Vec<InputRegion>>
+    priv last_index_per_chunk: Vec<i32>
+}
+
+/// Create a reader when the *stored* wire version byte is 0 (no header or chunks).
+pub fn AdtReader.new_v0() -> AdtReader {
+    AdtReader {
+        stored_version: 0,
+        made_optional_at: .None,
+        removed_at: .None,
+        inputs: .None,
+        last_index_per_chunk: [],
+    }
+}
+
+/// Create a reader for a stored version byte (0 or > 0).
+/// Parses the `stored_version + 1` header entries and fences each chunk region.
+pub fn AdtReader.new(
+    metadata: AdtMetadata,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+    stored_version: u8,
+) -> AdtReader fails { Error } {
+    if stored_version == 0u8 {
+        return AdtReader.new_v0()
+    }
+    let sv = stored_version.to_i32()
+    let step_count = (sv + 1i32).to_u64()
+    // Pass 1: parse all header entries sequentially.
+    let steps = Vec.with_capacity<SerializedEvolutionStep>(step_count)
+    for _i in 0..step_count {
+        steps.push(SerializedEvolutionStep.deserialize(bytes, mut ctx)?)
+    }
+    // Pass 2: record chunk byte ranges and advance cursor past all chunks.
+    let made_optional = Map.new<i8, i32>()
+    let removed = Map.new<str, i32>()
+    let inputs = Vec.with_capacity<InputRegion>(step_count)
+    for idx in 0..step_count {
+        let step_idx = idx.to_i32()
+        match steps[idx] {
+            .FieldAddedToNewChunk { size } => {
+                let start = ctx.pos()
+                let sz = size.to_u64()
+                ctx.skip_bytes(sz)?
+                inputs.push(InputRegion { start, size: sz })
+            }
+            .FieldMadeOptionalStep { position } => {
+                made_optional.insert(position.to_byte(), step_idx)
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+            .FieldRemovedStep { field_name } => {
+                removed.insert(field_name.clone(), step_idx)
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+            .UnknownStep => {
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+        }
+    }
+    let has_opt = made_optional.len() > 0
+    let made_optional_at: Option<Map<i8, i32>> = if has_opt { .Some(move made_optional) } else { .None }
+    let removed_at: Option<Map<str, i32>> = if removed.len() > 0 { .Some(move removed) } else { .None }
+    let last_index_per_chunk: Vec<i32> = if has_opt {
+        let len = metadata.evolution_steps.len()
+        let arr = Vec.with_capacity<i32>(len)
+        for _i in 0..len {
+            arr.push(-1i32)
+        }
+        move arr
+    } else {
+        []
+    }
+    AdtReader {
+        stored_version: sv,
+        made_optional_at: move made_optional_at,
+        removed_at: move removed_at,
+        inputs: .Some(move inputs),
+        last_index_per_chunk: move last_index_per_chunk,
+    }
+}
+
+priv fn AdtReader.is_removed_after(r: AdtReader, field_name: str, chunk: i32) -> bool {
+    match r.removed_at {
+        .Some(m) => {
+            match m.get_cloned(field_name) {
+                .Some(rem_step) => rem_step > chunk,
+                .None => false,
+            }
+        }
+        .None => false,
+    }
+}
+
+priv fn AdtReader.record_field_index(mut r: AdtReader, chunk: i32) -> FieldPosition {
+    let chunk_u64 = chunk.to_u64()
+    if r.last_index_per_chunk.len() > chunk_u64 {
+        let new_idx = r.last_index_per_chunk[chunk_u64] + 1i32
+        r.last_index_per_chunk[chunk_u64] = new_idx
+        FieldPosition.new(chunk, new_idx)
+    } else {
+        FieldPosition.new(chunk, 0)
+    }
+}
+
+priv fn AdtReader.is_made_optional_on_wire(r: AdtReader, pos: FieldPosition) -> bool {
+    match r.made_optional_at {
+        .Some(m) => m.contains(pos.to_byte()),
+        .None => false,
+    }
+}
+
+priv fn AdtReader.push_chunk(
+    r: AdtReader,
+    chunk: i32,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> bool fails { Error } {
+    match r.inputs {
+        .Some(ins) => {
+            let idx = chunk.to_u64()
+            if idx >= ins.len() {
+                fail .DeserializingNonExistingChunk { chunk }
+            }
+            let reg = ins[idx]
+            ctx.push_region(bytes, reg.start, reg.size)?
+            true
+        }
+        .None => false,
+    }
+}
+
+priv fn AdtReader.pop_chunk(
+    mut r: AdtReader,
+    chunk: i32,
+    mut ctx: DeserializationContext,
+) {
+    let rem = ctx.pop_region()
+    match std.mem.take(mut r.inputs) {
+        .Some(ins) => {
+            let idx = chunk.to_u64()
+            if idx < ins.len() {
+                ins[idx] = InputRegion { start: rem.0, size: rem.1 }
+            }
+            r.inputs = .Some(move ins)
+        }
+        .None => (),
+    }
+}
+
+/// Read a required field from the record, falling back to `default` if the
+/// field was introduced after `stored_version`.
+pub fn AdtReader.read_field<T: BinaryCodec>(
+    mut r: AdtReader,
+    metadata: AdtMetadata,
+    field_name: str,
+    move default: Option<T>,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> T fails { Error } {
+    let chunk = metadata.generation_of(field_name)
+    if r.is_removed_after(field_name, chunk) {
+        fail .FieldRemovedInSerializedVersion { field_name: field_name.clone() }
+    }
+    let field_pos = r.record_field_index(chunk)
+    if r.stored_version < chunk {
+        match move default {
+            .Some(v) => move v,
+            .None => fail .FieldWithoutDefaultValueIsMissing { field_name: field_name.clone() },
+        }
+    } else {
+        let has_chunk = r.push_chunk(chunk, bytes, mut ctx)?
+        let res: Result<T, Error> = try {
+            if r.is_made_optional_on_wire(field_pos) {
+                let is_defined = ctx.read_u8(bytes)? != 0u8
+                if is_defined {
+                    let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                    move v
+                } else {
+                    fail .NonOptionalFieldSerializedAsNone { field_name: field_name.clone() }
+                }
+            } else {
+                let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                move v
+            }
+        }
+        if has_chunk {
+            r.pop_chunk(chunk, mut ctx)
+        }
+        match move res {
+            .Ok(v) => move v,
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// Read an optional field, applying `FieldMadeOptional` compatibility rules.
+/// `default` supplies the whole `Option<T>` when `stored_version < chunk`.
+pub fn AdtReader.read_optional_field<T: BinaryCodec>(
+    mut r: AdtReader,
+    metadata: AdtMetadata,
+    field_name: str,
+    move default: Option<Option<T>>,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> Option<T> fails { Error } {
+    let chunk = metadata.generation_of(field_name)
+    if r.is_removed_after(field_name, chunk) {
+        return .None
+    }
+    let opt_since = metadata.made_optional_version(field_name)
+    let _ = r.record_field_index(chunk)
+    if r.stored_version < chunk {
+        match move default {
+            .Some(v) => move v,
+            .None => fail .FieldWithoutDefaultValueIsMissing { field_name: field_name.clone() },
+        }
+    } else {
+        let has_chunk = r.push_chunk(chunk, bytes, mut ctx)?
+        let res: Result<Option<T>, Error> = try {
+            if r.stored_version < opt_since {
+                // Older writer serialized the bare value without Option tag.
+                let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                Option.Some(move v)
+            } else {
+                let v: Option<T> = BinaryCodec.deserialize(bytes, mut ctx)?
+                move v
+            }
+        }
+        if has_chunk {
+            r.pop_chunk(chunk, mut ctx)
+        }
+        match move res {
+            .Ok(v) => move v,
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// Read a coproduct constructor index.
+pub fn read_constructor_idx(bytes: [u8], mut ctx: DeserializationContext) -> u32 fails { Error } {
+    ctx.read_var_u32(bytes)?
+}
+
+/// Read an enum's version byte (currently must be 0) and constructor index.
+pub fn read_enum_header(bytes: [u8], mut ctx: DeserializationContext) -> u32 fails { Error } {
+    let ver = ctx.read_u8(bytes)?
+    if ver != 0u8 {
+        fail .DeserializationFailure { message: "Unsupported enum version: $ver" }
+    }
+    ctx.read_var_u32(bytes)?
+}
+
+/// Construct `Error.InvalidConstructorId` with the exact wire constructor ID.
+pub fn invalid_constructor_error(id: u32, type_name: str) -> Error {
+    .InvalidConstructorId { id: id.to_i32(), type_name: type_name.clone() }
+}
+
+/// Fast zero-metadata constructor for compile-time-derived evolved records.
+pub fn AdtReader.new_fast(
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+    stored_version: u8,
+) -> AdtReader fails { Error } {
+    if stored_version == 0u8 {
+        return AdtReader.new_v0()
+    }
+    let sv = stored_version.to_i32()
+    let step_count = (sv + 1i32).to_u64()
+    let steps = Vec.with_capacity<SerializedEvolutionStep>(step_count)
+    for _i in 0..step_count {
+        steps.push(SerializedEvolutionStep.deserialize(bytes, mut ctx)?)
+    }
+    let made_optional: Option<Map<i8, i32>> = .None
+    let removed: Option<Map<str, i32>> = .None
+    let inputs = Vec.with_capacity<InputRegion>(step_count)
+    for idx in 0..step_count {
+        let step_idx = idx.to_i32()
+        match steps[idx] {
+            .FieldAddedToNewChunk { size } => {
+                let start = ctx.pos()
+                let sz = size.to_u64()
+                ctx.skip_bytes(sz)?
+                inputs.push(InputRegion { start, size: sz })
+            }
+            .FieldMadeOptionalStep { position } => {
+                let m = match std.mem.take(mut made_optional) {
+                    .Some(existing) => move existing,
+                    .None => Map.new<i8, i32>(),
+                }
+                m.insert(position.to_byte(), step_idx)
+                made_optional = .Some(move m)
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+            .FieldRemovedStep { field_name } => {
+                let m = match std.mem.take(mut removed) {
+                    .Some(existing) => move existing,
+                    .None => Map.new<str, i32>(),
+                }
+                m.insert(field_name.clone(), step_idx)
+                removed = .Some(move m)
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+            .UnknownStep => {
+                inputs.push(InputRegion { start: 0, size: 0 })
+            }
+        }
+    }
+    AdtReader {
+        stored_version: sv,
+        made_optional_at: move made_optional,
+        removed_at: move removed,
+        inputs: .Some(move inputs),
+        last_index_per_chunk: [],
+    }
+}
+
+/// Fast zero-Map required field reader using compile-time `chunk` and `pos_byte`.
+pub fn AdtReader.read_chunk_field<T: BinaryCodec>(
+    mut r: AdtReader,
+    chunk: i32,
+    pos_byte: i8,
+    field_name: str,
+    move default: Option<T>,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> T fails { Error } {
+    if r.is_removed_after(field_name, chunk) {
+        fail .FieldRemovedInSerializedVersion { field_name: field_name.clone() }
+    }
+    if r.stored_version < chunk {
+        match move default {
+            .Some(v) => move v,
+            .None => fail .FieldWithoutDefaultValueIsMissing { field_name: field_name.clone() },
+        }
+    } else {
+        let has_chunk = r.push_chunk(chunk, bytes, mut ctx)?
+        let is_opt_on_wire = match r.made_optional_at {
+            .Some(m) => m.contains(pos_byte),
+            .None => false,
+        }
+        let res: Result<T, Error> = try {
+            if is_opt_on_wire {
+                let is_defined = ctx.read_u8(bytes)? != 0u8
+                if is_defined {
+                    let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                    move v
+                } else {
+                    fail .NonOptionalFieldSerializedAsNone { field_name: field_name.clone() }
+                }
+            } else {
+                let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                move v
+            }
+        }
+        if has_chunk {
+            r.pop_chunk(chunk, mut ctx)
+        }
+        match move res {
+            .Ok(v) => move v,
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// Fast zero-Map optional field reader using compile-time `chunk` and `opt_since`.
+pub fn AdtReader.read_chunk_optional_field<T: BinaryCodec>(
+    mut r: AdtReader,
+    chunk: i32,
+    opt_since: i32,
+    field_name: str,
+    move default: Option<Option<T>>,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> Option<T> fails { Error } {
+    if r.is_removed_after(field_name, chunk) {
+        return .None
+    }
+    if r.stored_version < chunk {
+        match move default {
+            .Some(v) => move v,
+            .None => fail .FieldWithoutDefaultValueIsMissing { field_name: field_name.clone() },
+        }
+    } else {
+        let has_chunk = r.push_chunk(chunk, bytes, mut ctx)?
+        let res: Result<Option<T>, Error> = try {
+            if r.stored_version < opt_since {
+                let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+                Option.Some(move v)
+            } else {
+                let v: Option<T> = BinaryCodec.deserialize(bytes, mut ctx)?
+                move v
+            }
+        }
+        if has_chunk {
+            r.pop_chunk(chunk, mut ctx)
+        }
+        match move res {
+            .Ok(v) => move v,
+            .Err(e) => fail e,
+        }
+    }
+}

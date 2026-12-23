@@ -1,0 +1,241 @@
+namespace desert
+
+/// Streaming writer for version-0 and evolved records.
+///
+/// - For version 0 (`AdtWriter.new_v0`), writes `0x00` and streams fields
+///   directly to `ctx` with zero chunk buffer allocations.
+/// - For version V > 0 (`AdtWriter.new`), writes `u8(V)`, routes each field
+///   into its generation chunk buffer via `ctx.push_chunk_buffer`/`pop_chunk_buffer`,
+///   and `finish` emits the `V + 1` evolution header entries followed by the chunks.
+pub struct AdtWriter {
+    priv is_v0: bool
+    priv buffers: Vec<Option<std.bytes.Bytes>>
+    priv last_index_per_chunk: Vec<i32>
+    priv field_indices: Option<Map<str, FieldPosition>>
+}
+
+/// Start writing a version-0 record: writes `0x00` immediately.
+pub fn AdtWriter.new_v0(mut ctx: SerializationContext) -> AdtWriter fails { Error } {
+    ctx.write_u8(0u8)?
+    AdtWriter {
+        is_v0: true,
+        buffers: [],
+        last_index_per_chunk: [],
+        field_indices: .None,
+    }
+}
+
+/// Start writing a record described by `metadata`.
+/// Uses the zero-allocation V0 path automatically when `metadata.version == 0`.
+pub fn AdtWriter.new(metadata: AdtMetadata, mut ctx: SerializationContext) -> AdtWriter fails { Error } {
+    if metadata.version == 0u8 {
+        return AdtWriter.new_v0(mut ctx)?
+    }
+    ctx.write_u8(metadata.version)?
+    let chunk_count = metadata.evolution_steps.len()
+    let buffers = Vec.with_capacity<Option<std.bytes.Bytes>>(chunk_count)
+    for _i in 0..chunk_count {
+        buffers.push(.None)
+    }
+    let last_index_per_chunk: Vec<i32> = if metadata.contains_field_made_optional {
+        let arr = Vec.with_capacity<i32>(chunk_count)
+        for _i in 0..chunk_count {
+            arr.push(-1i32)
+        }
+        move arr
+    } else {
+        []
+    }
+    let field_indices: Option<Map<str, FieldPosition>> = if metadata.contains_field_made_optional {
+        .Some(Map.new<str, FieldPosition>())
+    } else {
+        .None
+    }
+    AdtWriter {
+        is_v0: false,
+        buffers: move buffers,
+        last_index_per_chunk: move last_index_per_chunk,
+        field_indices: move field_indices,
+    }
+}
+
+/// Serialize one field, routing it to its generation chunk for evolved records.
+pub fn AdtWriter.write_field<T: BinaryCodec>(
+    mut w: AdtWriter,
+    metadata: AdtMetadata,
+    field_name: str,
+    value: T,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    if w.is_v0 {
+        BinaryCodec.serialize(value, mut ctx)?
+        return
+    }
+    let chunk = metadata.generation_of(field_name)
+    let chunk_u64 = chunk.to_u64()
+    let prev = Vec.replace(mut w.buffers, chunk_u64, .None) catch {
+        NotFound => fail .SerializationFailure { message: "Invalid chunk index $chunk" },
+    }
+    let buf = match move prev {
+        .Some(existing) => move existing,
+        .None => std.bytes.Bytes.new(),
+    }
+    ctx.push_chunk_buffer(move buf)
+    // Ensure we always pop the chunk buffer even if serialization fails.
+    let ser_res = try BinaryCodec.serialize(value, mut ctx)
+    let filled = ctx.pop_chunk_buffer()?
+    let _ = Vec.replace(mut w.buffers, chunk_u64, .Some(move filled)) catch {
+        NotFound => fail .SerializationFailure { message: "Invalid chunk index $chunk" },
+    }
+    match ser_res {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+    if w.last_index_per_chunk.len() > 0 {
+        let new_idx = w.last_index_per_chunk[chunk_u64] + 1i32
+        w.last_index_per_chunk[chunk_u64] = new_idx
+        match std.mem.take(mut w.field_indices) {
+            .Some(m) => {
+                m.insert(field_name.clone(), FieldPosition.new(chunk, new_idx))
+                w.field_indices = .Some(move m)
+            }
+            .None => (),
+        }
+    }
+}
+
+/// Write a coproduct constructor index to `ctx`.
+pub fn write_constructor_idx(constructor_idx: u32, mut ctx: SerializationContext) fails { Error } {
+    ctx.write_var_u32(constructor_idx)?
+}
+
+/// Emit the evolution header and chunk payloads (no-op for V0 records).
+pub fn AdtWriter.finish(
+    mut w: AdtWriter,
+    metadata: AdtMetadata,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    if w.is_v0 {
+        return
+    }
+    let steps = metadata.evolution_steps
+    for v in 0..steps.len() {
+        let step_wire: SerializedEvolutionStep = match steps[v] {
+            .InitialVersion | .FieldAdded { .. } => {
+                let sz: i32 = match w.buffers[v] {
+                    .Some(b) => b.len().to_i32(),
+                    .None => 0i32,
+                }
+                .FieldAddedToNewChunk { size: sz }
+            }
+            .FieldMadeOptional { name } => {
+                let pos_opt: Option<FieldPosition> = match w.field_indices {
+                    .Some(m) => m.get_cloned(name),
+                    .None => .None,
+                }
+                match pos_opt {
+                    .Some(position) => .FieldMadeOptionalStep { position },
+                    .None => {
+                        if metadata.is_removed(name) {
+                            .FieldRemovedStep { field_name: name.clone() }
+                        } else {
+                            fail .UnknownFieldReferenceInEvolutionStep { field_name: name.clone() }
+                        }
+                    }
+                }
+            }
+            .FieldRemoved { name } | .FieldMadeTransient { name } => {
+                .FieldRemovedStep { field_name: name.clone() }
+            }
+        }
+        SerializedEvolutionStep.serialize(step_wire, mut ctx)?
+    }
+    for v in 0..w.buffers.len() {
+        if w.buffers[v] is .Some(b) {
+            if b.len() > 0 {
+                ctx.write_bytes(b.view_of())?
+            }
+        }
+    }
+}
+
+/// Fast zero-Map constructor for compile-time-derived evolved records.
+pub fn AdtWriter.new_fast(
+    version: u8,
+    chunk_count: u64,
+    mut ctx: SerializationContext,
+) -> AdtWriter fails { Error } {
+    ctx.write_u8(version)?
+    let buffers = Vec.with_capacity<Option<std.bytes.Bytes>>(chunk_count)
+    for _i in 0..chunk_count {
+        buffers.push(.None)
+    }
+    AdtWriter {
+        is_v0: false,
+        buffers: move buffers,
+        last_index_per_chunk: [],
+        field_indices: .None,
+    }
+}
+
+/// Fast zero-Map field writer routing directly to a compile-time-known `chunk` index.
+pub fn AdtWriter.write_chunk_field<T: BinaryCodec>(
+    mut w: AdtWriter,
+    chunk: u64,
+    value: T,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    let prev = Vec.replace(mut w.buffers, chunk, .None) catch {
+        NotFound => fail .SerializationFailure { message: "Invalid chunk index $chunk" },
+    }
+    let buf = match move prev {
+        .Some(existing) => move existing,
+        .None => std.bytes.Bytes.new(),
+    }
+    ctx.push_chunk_buffer(move buf)
+    let ser_res = try BinaryCodec.serialize(value, mut ctx)
+    let filled = ctx.pop_chunk_buffer()?
+    let _ = Vec.replace(mut w.buffers, chunk, .Some(move filled)) catch {
+        NotFound => fail .SerializationFailure { message: "Invalid chunk index $chunk" },
+    }
+    match ser_res {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+/// Emit a single `FieldAddedToNewChunk` header entry for `chunk`.
+pub fn AdtWriter.write_header_chunk_size(
+    w: AdtWriter,
+    chunk: u64,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    let sz: i32 = match w.buffers[chunk] {
+        .Some(b) => b.len().to_i32(),
+        .None => 0i32,
+    }
+    ctx.write_var_i32(sz)?
+}
+
+/// Emit a single `FieldMadeOptional` header entry with a compile-time-computed `pos_byte`.
+pub fn write_header_made_optional(pos_byte: i8, mut ctx: SerializationContext) fails { Error } {
+    ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)?
+    ctx.write_i8(pos_byte)?
+}
+
+/// Emit a single `FieldRemoved` / `FieldMadeTransient` header entry.
+pub fn write_header_removed(field_name: str, mut ctx: SerializationContext) fails { Error } {
+    ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)?
+    write_dedup_str(field_name, mut ctx)?
+}
+
+/// Write all accumulated chunk buffers to `ctx` in version order.
+pub fn AdtWriter.flush_chunks(w: AdtWriter, mut ctx: SerializationContext) fails { Error } {
+    for v in 0..w.buffers.len() {
+        if w.buffers[v] is .Some(b) {
+            if b.len() > 0 {
+                ctx.write_bytes(b.view_of())?
+            }
+        }
+    }
+}

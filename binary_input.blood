@@ -1,0 +1,180 @@
+namespace desert
+
+/// Zero-copy cursor state over an external `[u8]` slice with region fencing for
+/// evolved record chunks.
+///
+/// Following Blood's `bind.Pack` and `std.Json` idiom, the borrowed byte slice
+/// is passed alongside `mut input: BinaryInput`, keeping `BinaryInput` fully
+/// owned, reusable across buffers (`reset`), and free of view-holder conflicts.
+/// `region_stack` starts empty (0 heap allocations on V0 deserialization).
+pub struct BinaryInput {
+    priv pos: u64
+    priv limit: u64
+    priv region_stack: Vec<(u64, u64)>
+}
+
+pub fn BinaryInput.new(len: u64) -> BinaryInput {
+    BinaryInput {
+        pos: 0,
+        limit: len,
+        region_stack: [],
+    }
+}
+
+pub fn BinaryInput.reset(mut input: BinaryInput, len: u64) {
+    input.pos = 0
+    input.limit = len
+    input.region_stack.clear()
+}
+
+pub fn BinaryInput.pos(input: BinaryInput) -> u64 {
+    input.pos
+}
+
+pub fn BinaryInput.remaining(input: BinaryInput) -> u64 {
+    input.limit - input.pos
+}
+
+pub fn BinaryInput.is_empty(input: BinaryInput) -> bool {
+    input.pos == input.limit
+}
+
+priv fn BinaryInput.ensure(input: BinaryInput, count: u64) fails { Error } {
+    if input.limit - input.pos < count {
+        fail .InputEndedUnexpectedly
+    }
+}
+
+/// Move cursor to an absolute position within `[0, limit]`.
+pub fn BinaryInput.seek(mut input: BinaryInput, target: u64) fails { Error } {
+    if target > input.limit {
+        fail .InputEndedUnexpectedly
+    }
+    input.pos = target
+}
+
+/// Advance cursor by `count` bytes.
+pub fn BinaryInput.skip_bytes(mut input: BinaryInput, count: u64) fails { Error } {
+    input.ensure(count)?
+    input.pos += count
+}
+
+/// Fence subsequent reads to `[start, start + size)`, saving previous `(pos, limit)`.
+pub fn BinaryInput.push_region(mut input: BinaryInput, bytes: [u8], start: u64, size: u64) fails { Error } {
+    if start > bytes.len() || bytes.len() - start < size {
+        fail .InputEndedUnexpectedly
+    }
+    input.region_stack.push((input.pos, input.limit))
+    input.pos = start
+    input.limit = start + size
+}
+
+/// Restore previous `(pos, limit)` and return remaining `(start, size)` of the popped region.
+pub fn BinaryInput.pop_region(mut input: BinaryInput) -> (u64, u64) {
+    let rem_start = input.pos
+    let rem_size = input.limit - input.pos
+    if (try input.region_stack.pop()).ok() is .Some(saved) {
+        input.pos = saved.0
+        input.limit = saved.1
+    }
+    (rem_start, rem_size)
+}
+
+pub fn BinaryInput.read_u8(mut input: BinaryInput, bytes: [u8]) -> u8 fails { Error } {
+    input.ensure(1)?
+    let b = bytes[input.pos]
+    input.pos += 1
+    b
+}
+
+pub fn BinaryInput.read_i8(mut input: BinaryInput, bytes: [u8]) -> i8 fails { Error } {
+    input.read_u8(bytes)?.to_i8()
+}
+
+pub fn BinaryInput.read_u16(mut input: BinaryInput, bytes: [u8]) -> u16 fails { Error } {
+    input.ensure(2)?
+    let v = std.bytes.load_u16_be(bytes, input.pos)
+    input.pos += 2
+    v
+}
+
+pub fn BinaryInput.read_i16(mut input: BinaryInput, bytes: [u8]) -> i16 fails { Error } {
+    input.ensure(2)?
+    let v = std.bytes.load_i16_be(bytes, input.pos)
+    input.pos += 2
+    v
+}
+
+pub fn BinaryInput.read_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { Error } {
+    input.ensure(4)?
+    let v = std.bytes.load_u32_be(bytes, input.pos)
+    input.pos += 4
+    v
+}
+
+pub fn BinaryInput.read_i32(mut input: BinaryInput, bytes: [u8]) -> i32 fails { Error } {
+    input.ensure(4)?
+    let v = std.bytes.load_i32_be(bytes, input.pos)
+    input.pos += 4
+    v
+}
+
+pub fn BinaryInput.read_u64(mut input: BinaryInput, bytes: [u8]) -> u64 fails { Error } {
+    input.ensure(8)?
+    let v = std.bytes.load_u64_be(bytes, input.pos)
+    input.pos += 8
+    v
+}
+
+pub fn BinaryInput.read_i64(mut input: BinaryInput, bytes: [u8]) -> i64 fails { Error } {
+    input.ensure(8)?
+    let v = std.bytes.load_i64_be(bytes, input.pos)
+    input.pos += 8
+    v
+}
+
+pub fn BinaryInput.read_f32(mut input: BinaryInput, bytes: [u8]) -> f32 fails { Error } {
+    std.f32.from_bits(input.read_u32(bytes)?)
+}
+
+pub fn BinaryInput.read_f64(mut input: BinaryInput, bytes: [u8]) -> f64 fails { Error } {
+    std.f64.from_bits(input.read_u64(bytes)?)
+}
+
+/// Zero-copy slice of the next `count` bytes.
+pub fn BinaryInput.read_bytes_view(mut input: BinaryInput, bytes: [u8], count: u64) -> [u8] from { bytes } fails { Error } {
+    input.ensure(count)?
+    let start = input.pos
+    input.pos += count
+    bytes[start..start + count]
+}
+
+/// Read `count` raw bytes into an owned `Vec<u8>`.
+pub fn BinaryInput.read_bytes_vec(mut input: BinaryInput, bytes: [u8], count: u64) -> Vec<u8> fails { Error } {
+    let slice = input.read_bytes_view(bytes, count)?
+    let b = std.bytes.Bytes.with_capacity(count)
+    b.push_bytes(slice)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Read a base-128 `var_u32` (1..=5 bytes). Fails if encoding exceeds 5 bytes.
+@overflow(wrap)
+pub fn BinaryInput.read_var_u32(mut input: BinaryInput, bytes: [u8]) -> u32 fails { Error } {
+    let result: u32 = 0
+    let shift: u32 = 0
+    for _i in 0..5u64 {
+        let byte = input.read_u8(bytes)?.to_u32()
+        result = result | ((byte & 0x7Fu32) << shift)
+        if byte < 0x80u32 {
+            return result
+        }
+        shift += 7
+    }
+    fail .DeserializationFailure { message: "var_u32 too long" }
+}
+
+/// Read a ZigZag-encoded signed `var_i32`.
+pub fn BinaryInput.read_var_i32(mut input: BinaryInput, bytes: [u8]) -> i32 fails { Error } {
+    let raw = input.read_var_u32(bytes)?
+    zigzag_decode_i32(raw)
+}

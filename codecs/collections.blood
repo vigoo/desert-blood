@@ -1,0 +1,229 @@
+namespace desert
+
+impl<T: std.Clone + BinaryCodec> BinaryCodec for Box<T> {
+    fn serialize(x: Box<T>, mut ctx: SerializationContext) fails { Error } {
+        BinaryCodec.serialize(x.get(), mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Box<T> fails { Error } {
+        let v: T = BinaryCodec.deserialize(bytes, mut ctx)?
+        Box.new(move v)
+    }
+}
+
+impl<T: BinaryCodec> BinaryCodec for Option<T> {
+    fn serialize(x: Option<T>, mut ctx: SerializationContext) fails { Error } {
+        match x {
+            .Some(v) => {
+                ctx.write_u8(1u8)?
+                BinaryCodec.serialize(v, mut ctx)?
+            }
+            .None => ctx.write_u8(0u8)?,
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Option<T> fails { Error } {
+        let tag = ctx.read_u8(bytes)?
+        if tag != 0u8 {
+            .Some(BinaryCodec.deserialize(bytes, mut ctx)?)
+        } else {
+            .None
+        }
+    }
+}
+
+impl<T: BinaryCodec, E: BinaryCodec> BinaryCodec for Result<T, E> {
+    fn serialize(x: Result<T, E>, mut ctx: SerializationContext) fails { Error } {
+        match x {
+            .Ok(v) => {
+                ctx.write_u8(1u8)?
+                BinaryCodec.serialize(v, mut ctx)?
+            }
+            .Err(e) => {
+                ctx.write_u8(0u8)?
+                BinaryCodec.serialize(e, mut ctx)?
+            }
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Result<T, E> fails { Error } {
+        let tag = ctx.read_u8(bytes)?
+        if tag != 0u8 {
+            .Ok(BinaryCodec.deserialize(bytes, mut ctx)?)
+        } else {
+            .Err(BinaryCodec.deserialize(bytes, mut ctx)?)
+        }
+    }
+}
+
+impl<T: BinaryCodec> BinaryCodec for Vec<T> {
+    fn serialize(x: Vec<T>, mut ctx: SerializationContext) fails { Error } {
+        let len = x.len()
+        if len > 0x7FFFFFFFu64 {
+            fail .SerializationFailure { message: "Collection too long: $len elements" }
+        }
+        ctx.write_var_i32(len.to_i32())?
+        for item in x {
+            BinaryCodec.serialize(item, mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Vec<T> fails { Error } {
+        let count = ctx.read_var_i32(bytes)?
+        if count == -1i32 {
+            let out: Vec<T> = []
+            while ctx.read_u8(bytes)? != 0u8 {
+                out.push(BinaryCodec.deserialize(bytes, mut ctx)?)
+            }
+            out
+        } else if count < 0 {
+            fail .DeserializationFailure { message: "Invalid collection count: $count" }
+        } else {
+            let n = count.to_u64()
+            let cap = if n < ctx.remaining() { n } else { ctx.remaining() }
+            let out = Vec.with_capacity<T>(cap)
+            for _i in 0..n {
+                out.push(BinaryCodec.deserialize(bytes, mut ctx)?)
+            }
+            out
+        }
+    }
+}
+
+/// Serialize a sequence in desert's unknown-size streaming format:
+/// `var_i32(-1)` followed by `0x01` + item for each element, terminated by `0x00`.
+pub fn write_unknown_size<T: BinaryCodec>(items: Vec<T>, mut ctx: SerializationContext) fails { Error } {
+    ctx.write_var_i32(-1i32)?
+    for item in items {
+        ctx.write_u8(1u8)?
+        BinaryCodec.serialize(item, mut ctx)?
+    }
+    ctx.write_u8(0u8)?
+}
+
+impl<K: std.Eq + std.Hash + BinaryCodec, V: BinaryCodec> BinaryCodec for Map<K, V> {
+    fn serialize(x: Map<K, V>, mut ctx: SerializationContext) fails { Error } {
+        let len = x.len()
+        if len > 0x7FFFFFFFu64 {
+            fail .SerializationFailure { message: "Map too large: $len entries" }
+        }
+        ctx.write_var_i32(len.to_i32())?
+        let ks = x.keys_view()
+        let vs = x.values_view()
+        for i in 0..len {
+            ctx.write_u8(0u8)?
+            BinaryCodec.serialize(ks[i], mut ctx)?
+            BinaryCodec.serialize(vs[i], mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Map<K, V> fails { Error } {
+        let count = ctx.read_var_i32(bytes)?
+        let out = Map.new<K, V>()
+        if count == -1i32 {
+            while ctx.read_u8(bytes)? != 0u8 {
+                let ver = ctx.read_u8(bytes)?
+                if ver != 0u8 {
+                    fail .DeserializationFailure { message: "Unexpected tuple version $ver in Map entry" }
+                }
+                let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+                let v: V = BinaryCodec.deserialize(bytes, mut ctx)?
+                out.insert(move k, move v)
+            }
+            out
+        } else if count < 0 {
+            fail .DeserializationFailure { message: "Invalid map count: $count" }
+        } else {
+            for _i in 0..count.to_u64() {
+                let ver = ctx.read_u8(bytes)?
+                if ver != 0u8 {
+                    fail .DeserializationFailure { message: "Unexpected tuple version $ver in Map entry" }
+                }
+                let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+                let v: V = BinaryCodec.deserialize(bytes, mut ctx)?
+                out.insert(move k, move v)
+            }
+            out
+        }
+    }
+}
+
+impl<K: std.Eq + std.Hash + BinaryCodec, V: BinaryCodec> BinaryCodec for std.OrderedMap<K, V> {
+    fn serialize(x: std.OrderedMap<K, V>, mut ctx: SerializationContext) fails { Error } {
+        let len = x.len()
+        if len > 0x7FFFFFFFu64 {
+            fail .SerializationFailure { message: "OrderedMap too large: $len entries" }
+        }
+        ctx.write_var_i32(len.to_i32())?
+        let err: Option<Error> = .None
+        x.for_each { k, v =>
+            if err is .None {
+                let r: Result<(), Error> = try {
+                    ctx.write_u8(0u8)?
+                    BinaryCodec.serialize(k, mut ctx)?
+                    BinaryCodec.serialize(v, mut ctx)?
+                }
+                if r is .Err(e) {
+                    err = .Some(move e)
+                }
+            }
+        }
+        if err is .Some(e) {
+            fail e
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.OrderedMap<K, V> fails { Error } {
+        let count = ctx.read_var_i32(bytes)?
+        let out = std.OrderedMap.new<K, V>()
+        if count == -1i32 {
+            while ctx.read_u8(bytes)? != 0u8 {
+                let ver = ctx.read_u8(bytes)?
+                if ver != 0u8 {
+                    fail .DeserializationFailure { message: "Unexpected tuple version $ver in OrderedMap entry" }
+                }
+                let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+                let v: V = BinaryCodec.deserialize(bytes, mut ctx)?
+                out.insert(move k, move v)
+            }
+            out
+        } else if count < 0 {
+            fail .DeserializationFailure { message: "Invalid ordered map count: $count" }
+        } else {
+            for _i in 0..count.to_u64() {
+                let ver = ctx.read_u8(bytes)?
+                if ver != 0u8 {
+                    fail .DeserializationFailure { message: "Unexpected tuple version $ver in OrderedMap entry" }
+                }
+                let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+                let v: V = BinaryCodec.deserialize(bytes, mut ctx)?
+                out.insert(move k, move v)
+            }
+            out
+        }
+    }
+}
+
+impl<T: std.Eq + std.Hash + BinaryCodec> BinaryCodec for Set<T> {
+    fn serialize(x: Set<T>, mut ctx: SerializationContext) fails { Error } {
+        let len = x.len()
+        if len > 0x7FFFFFFFu64 {
+            fail .SerializationFailure { message: "Set too large: $len elements" }
+        }
+        ctx.write_var_i32(len.to_i32())?
+        for item in x.items_view() {
+            BinaryCodec.serialize(item, mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Set<T> fails { Error } {
+        let count = ctx.read_var_i32(bytes)?
+        let out = Set.new<T>()
+        if count == -1i32 {
+            while ctx.read_u8(bytes)? != 0u8 {
+                let _ = out.insert(BinaryCodec.deserialize(bytes, mut ctx)?)
+            }
+            out
+        } else if count < 0 {
+            fail .DeserializationFailure { message: "Invalid set count: $count" }
+        } else {
+            for _i in 0..count.to_u64() {
+                let _ = out.insert(BinaryCodec.deserialize(bytes, mut ctx)?)
+            }
+            out
+        }
+    }
+}

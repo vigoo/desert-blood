@@ -1,0 +1,118 @@
+namespace desert
+
+// Microbenchmarks runnable via `blood bench`.
+
+@derive(desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(tags)")
+pub struct BenchRecord {
+    pub id: i32
+    pub name: str
+    pub score: f64
+    pub active: bool
+    @desert.BinaryCodec(default)
+    pub tags: Vec<str>
+}
+
+pub fn bench_serialize_i32(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let out = serialize(123456789i32) ?? []
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+pub fn bench_serialize_i32_reused(mut b: std.perf.Bencher) -> u64 {
+    let ctx = SerializationContext.with_capacity(64, Options.default())
+    let acc: u64 = 0
+    while b.step() {
+        let _ = try serialize_into(123456789i32, mut ctx)
+        acc = acc.wrapping_add(ctx.size())
+    }
+    acc
+}
+
+pub fn bench_deserialize_i32(mut b: std.perf.Bencher) -> u64 {
+    let wire: [u8; 4] = [0x07u8, 0x5Bu8, 0xCDu8, 0x15u8]
+    let acc: u64 = 0
+    while b.step() {
+        let v = deserialize<i32>(wire) ?? 0i32
+        acc = acc.wrapping_add(v.to_u64())
+    }
+    acc
+}
+
+pub fn bench_serialize_string_43b(mut b: std.perf.Bencher) -> u64 {
+    let s = "The quick brown fox jumps over the lazy dog"
+    let acc: u64 = 0
+    while b.step() {
+        let out = serialize(s) ?? []
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+pub fn bench_deserialize_string_43b(mut b: std.perf.Bencher) -> u64 {
+    let s = "The quick brown fox jumps over the lazy dog"
+    let wire = serialize(s) ?? []
+    let wv = wire.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = deserialize<str>(wv) ?? ""
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_vec_i32_1000(mut b: std.perf.Bencher) -> u64 {
+    let xs = Vec.with_capacity<i32>(1000)
+    for i in 0..1000i32 {
+        xs.push(i)
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(xs) ?? []
+        let back = deserialize<Vec<i32>>(wire.view_of()) ?? []
+        acc = acc.wrapping_add(back.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_evolved_record(mut b: std.perf.Bencher) -> u64 {
+    let rec = BenchRecord {
+        id: 42i32,
+        name: "benchmark-record",
+        score: 98.6f64,
+        active: true,
+        tags: ["alpha", "beta", "gamma", "delta"],
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let wire = serialize(rec) ?? []
+        let back = deserialize<BenchRecord>(wire.view_of()) ?? BenchRecord {
+            id: 0i32,
+            name: "",
+            score: 0.0f64,
+            active: false,
+            tags: [],
+        }
+        acc = acc.wrapping_add(back.tags.len())
+    }
+    acc
+}
+
+pub fn bench_serialized_size_record(mut b: std.perf.Bencher) -> u64 {
+    let rec = BenchRecord {
+        id: 42i32,
+        name: "benchmark-record",
+        score: 98.6f64,
+        active: true,
+        tags: ["alpha", "beta", "gamma", "delta"],
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let sz = serialized_size(rec) ?? 0u64
+        acc = acc.wrapping_add(sz)
+    }
+    acc
+}

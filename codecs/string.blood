@@ -1,0 +1,122 @@
+namespace desert
+
+/// Opt-in string deduplication wrapper.
+@derive(Eq, Ord, Hash, Show)
+pub struct DeduplicatedString {
+    pub value: str
+}
+
+pub fn DeduplicatedString.new(move value: str) -> DeduplicatedString {
+    DeduplicatedString { value: move value }
+}
+
+/// Write a plain UTF-8 string (`var_i32(byte_len)` + UTF-8 bytes).
+pub fn write_str(s: str, mut ctx: SerializationContext) fails { Error } {
+    let len = s.len()
+    if len > 0x7FFFFFFFu64 {
+        fail .SerializationFailure { message: "String too long: $len bytes" }
+    }
+    ctx.write_var_i32(len.to_i32())?
+    if len > 0 {
+        ctx.write_str_raw(s)?
+    }
+}
+
+/// Read a plain UTF-8 string (`var_i32(byte_len)` + UTF-8 bytes).
+pub fn read_str(bytes: [u8], mut ctx: DeserializationContext) -> str fails { Error } {
+    let len = ctx.read_var_i32(bytes)?
+    if len < 0 {
+        fail .DeserializationFailure { message: "Negative string length: $len" }
+    }
+    if len == 0 {
+        return ""
+    }
+    let slice = ctx.read_bytes_view(bytes, len.to_u64())?
+    std.text.from_utf8_slice(slice) catch {
+        std.Malformed { .. } => fail .DeserializationFailure { message: "Invalid UTF-8 in string" },
+    }
+}
+
+impl BinaryCodec for str {
+    fn serialize(x: str, mut ctx: SerializationContext) fails { Error } { write_str(x, mut ctx)? }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> str fails { Error } { read_str(bytes, mut ctx)? }
+}
+
+/// Write a string using session-scoped deduplication.
+pub fn write_dedup_str(s: str, mut ctx: SerializationContext) fails { Error } {
+    match ctx.state.store_string(s) {
+        .AlreadyStored { id } => ctx.write_var_i32(-id)?,
+        .IsNew { .. } => write_str(s, mut ctx)?,
+    }
+}
+
+/// Read a string using session-scoped deduplication.
+pub fn read_dedup_str(bytes: [u8], mut ctx: DeserializationContext) -> str fails { Error } {
+    let len_or_id = ctx.read_var_i32(bytes)?
+    if len_or_id < 0 {
+        if len_or_id == std.i32.MIN {
+            fail .InvalidStringId { id: len_or_id }
+        }
+        let id = -len_or_id
+        match ctx.state.get_string(id) {
+            .Some(s) => s,
+            .None => fail .InvalidStringId { id },
+        }
+    } else if len_or_id == 0 {
+        ctx.state.store_read_string("")
+        ""
+    } else {
+        let slice = ctx.read_bytes_view(bytes, len_or_id.to_u64())?
+        let s = std.text.from_utf8_slice(slice) catch {
+            std.Malformed { .. } => fail .DeserializationFailure { message: "Invalid UTF-8 in deduplicated string" },
+        }
+        ctx.state.store_read_string(s)
+        s
+    }
+}
+
+impl BinaryCodec for DeduplicatedString {
+    fn serialize(x: DeduplicatedString, mut ctx: SerializationContext) fails { Error } {
+        write_dedup_str(x.value, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> DeduplicatedString fails { Error } {
+        DeduplicatedString { value: read_dedup_str(bytes, mut ctx)? }
+    }
+}
+
+/// Write raw byte slice using desert's dedicated byte-block encoding:
+/// `var_u32(len)` followed by raw bytes.
+pub fn write_byte_block(bytes: [u8], mut ctx: SerializationContext) fails { Error } {
+    let len = bytes.len()
+    if len > 0xFFFFFFFFu64 {
+        fail .SerializationFailure { message: "Byte block too long: $len bytes" }
+    }
+    ctx.write_var_u32(len.to_u32())?
+    if len > 0 {
+        ctx.write_bytes(bytes)?
+    }
+}
+
+/// Read a byte block (`var_u32(len)` + raw bytes) as a `Vec<u8>`.
+pub fn read_byte_block_vec(bytes: [u8], mut ctx: DeserializationContext) -> Vec<u8> fails { Error } {
+    let len = ctx.read_var_u32(bytes)?.to_u64()
+    if len == 0 {
+        return []
+    }
+    ctx.read_bytes_vec(bytes, len)?
+}
+
+/// Read a byte block (`var_u32(len)` + raw bytes) as a `std.bytes.Bytes`.
+pub fn read_byte_block_bytes(bytes: [u8], mut ctx: DeserializationContext) -> std.bytes.Bytes fails { Error } {
+    let v = read_byte_block_vec(bytes, mut ctx)?
+    std.bytes.Bytes.from_vec(move v)
+}
+
+impl BinaryCodec for std.bytes.Bytes {
+    fn serialize(x: std.bytes.Bytes, mut ctx: SerializationContext) fails { Error } {
+        write_byte_block(x.view_of(), mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.bytes.Bytes fails { Error } {
+        read_byte_block_bytes(bytes, mut ctx)?
+    }
+}

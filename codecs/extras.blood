@@ -1,0 +1,131 @@
+namespace desert
+
+// Standard library & first-party Blood package codecs:
+// - `std.Uuid` (16 raw big-endian bytes)
+// - `std.url.Url` (WHATWG URL serialized as UTF-8 string)
+// - `decimal.Decimal` (decimal text by default, or `(scale: i64, be_bytes)` when `bigdecimal_binary` is set)
+// - `bitmap.Dense` (byte-block encoded dense bitmap)
+// - `MacAddress` and `NonEmptyVec<T>` (lightweight helpers where no `std`/package type exists)
+
+impl BinaryCodec for std.Uuid {
+    fn serialize(u: std.Uuid, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u64(u.hi)?
+        ctx.write_u64(u.lo)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.Uuid fails { Error } {
+        let hi = ctx.read_u64(bytes)?
+        let lo = ctx.read_u64(bytes)?
+        std.Uuid { hi, lo }
+    }
+}
+
+impl BinaryCodec for std.url.Url {
+    fn serialize(u: std.url.Url, mut ctx: SerializationContext) fails { Error } {
+        write_str(u.href(), mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.url.Url fails { Error } {
+        let raw = read_str(bytes, mut ctx)?
+        std.url.parse(raw) catch {
+            _ => fail .DeserializationFailure { message: "Invalid URL: $raw" },
+        }
+    }
+}
+
+impl BinaryCodec for decimal.Decimal {
+    fn serialize(d: decimal.Decimal, mut ctx: SerializationContext) fails { Error } {
+        if ctx.options.bigdecimal_binary {
+            let be = d.to_be_bytes()
+            write_byte_block(be, mut ctx)?
+        } else {
+            write_str(d.to_str(), mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> decimal.Decimal fails { Error } {
+        if ctx.options.bigdecimal_binary {
+            let len = ctx.read_var_u32(bytes)?.to_u64()
+            let slice = ctx.read_bytes_view(bytes, len)?
+            decimal.Decimal.from_be_slice_exact(slice) catch {
+                _ => fail .DeserializationFailure { message: "Invalid binary Decimal payload" },
+            }
+        } else {
+            let s = read_str(bytes, mut ctx)?
+            decimal.Decimal.parse(s) catch {
+                _ => fail .DeserializationFailure { message: "Invalid Decimal text: $s" },
+            }
+        }
+    }
+}
+
+impl BinaryCodec for bitmap.Dense {
+    fn serialize(d: bitmap.Dense, mut ctx: SerializationContext) fails { Error } {
+        let encoded = d.encode()
+        write_byte_block(encoded.view_of(), mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> bitmap.Dense fails { Error } {
+        let len = ctx.read_var_u32(bytes)?.to_u64()
+        let slice = ctx.read_bytes_view(bytes, len)?
+        bitmap.Dense.decode(slice) catch {
+            _ => fail .DeserializationFailure { message: "Invalid bitmap.Dense payload" },
+        }
+    }
+}
+
+/// 48-bit MAC address encoded as 6 raw bytes.
+@derive(Copy, Eq, Hash, Show)
+pub struct MacAddress {
+    pub octets: [u8; 6]
+}
+
+pub fn MacAddress.new(octets: [u8; 6]) -> MacAddress {
+    MacAddress { octets }
+}
+
+impl BinaryCodec for MacAddress {
+    fn serialize(m: MacAddress, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_bytes(m.octets)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> MacAddress fails { Error } {
+        let s = ctx.read_bytes_view(bytes, 6)?
+        MacAddress { octets: [s[0], s[1], s[2], s[3], s[4], s[5]] }
+    }
+}
+
+/// Non-empty vector guaranteed to have at least 1 element.
+@derive(Eq, Show)
+pub struct NonEmptyVec<T> {
+    pub head: T
+    pub tail: Vec<T>
+}
+
+pub fn NonEmptyVec.new<T>(move head: T, move tail: Vec<T>) -> NonEmptyVec<T> {
+    NonEmptyVec { head: move head, tail: move tail }
+}
+
+pub fn NonEmptyVec.len<T>(v: NonEmptyVec<T>) -> u64 {
+    1 + v.tail.len()
+}
+
+impl<T: BinaryCodec> BinaryCodec for NonEmptyVec<T> {
+    fn serialize(v: NonEmptyVec<T>, mut ctx: SerializationContext) fails { Error } {
+        let total = 1 + v.tail.len()
+        if total > 0x7FFFFFFFu64 {
+            fail .SerializationFailure { message: "NonEmptyVec too large: $total" }
+        }
+        ctx.write_var_i32(total.to_i32())?
+        BinaryCodec.serialize(v.head, mut ctx)?
+        for item in v.tail {
+            BinaryCodec.serialize(item, mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> NonEmptyVec<T> fails { Error } {
+        let items: Vec<T> = BinaryCodec.deserialize(bytes, mut ctx)?
+        if items.len() == 0 {
+            fail .DeserializationFailure { message: "NonEmptyVec was empty" }
+        }
+        let rev = items
+        let head = Vec.remove(mut rev, 0) catch {
+            NotFound => fail .DeserializationFailure { message: "NonEmptyVec was empty" },
+        }
+        NonEmptyVec { head: move head, tail: move rev }
+    }
+}

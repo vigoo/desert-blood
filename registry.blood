@@ -1,0 +1,149 @@
+namespace desert
+
+/// Immutable type registry mapping type names to consecutive 1-based wire IDs.
+///
+/// Wire format: `var_u32(type_id)` followed immediately by the registered type's
+/// payload inline (sharing the session's string deduplication state).
+pub struct TypeRegistry {
+    priv id_by_name: Map<str, u32>
+    /// 0-indexed by `(id - 1)`; `.None` marks a retired placeholder slot.
+    priv name_by_id: Vec<Option<str>>
+}
+
+/// Builder for constructing a `TypeRegistry` with sequential 1-based IDs.
+pub struct TypeRegistryBuilder {
+    priv id_by_name: Map<str, u32>
+    priv name_by_id: Vec<Option<str>>
+}
+
+pub fn TypeRegistry.empty() -> TypeRegistry {
+    TypeRegistry {
+        id_by_name: Map.new<str, u32>(),
+        name_by_id: [],
+    }
+}
+
+pub fn TypeRegistry.builder() -> TypeRegistryBuilder {
+    TypeRegistryBuilder {
+        id_by_name: Map.new<str, u32>(),
+        name_by_id: [],
+    }
+}
+
+/// Register a type name, assigning the next 1-based ID. Fails on duplicate names.
+pub fn TypeRegistryBuilder.register(mut b: TypeRegistryBuilder, type_name: str) -> u32 fails { Error } {
+    if b.id_by_name.contains(type_name) {
+        fail .SerializationFailure { message: "Duplicate type name in TypeRegistry: $type_name" }
+    }
+    let id = (b.name_by_id.len() + 1).to_u32()
+    b.id_by_name.insert(type_name.clone(), id)
+    b.name_by_id.push(.Some(type_name.clone()))
+    id
+}
+
+/// Reserve the next 1-based ID as a retired placeholder so later IDs stay stable on the wire.
+pub fn TypeRegistryBuilder.register_placeholder(mut b: TypeRegistryBuilder) -> u32 {
+    let id = (b.name_by_id.len() + 1).to_u32()
+    b.name_by_id.push(.None)
+    id
+}
+
+/// Finalize the builder into an immutable `TypeRegistry`.
+pub fn TypeRegistryBuilder.finish(move b: TypeRegistryBuilder) -> TypeRegistry {
+    TypeRegistry {
+        id_by_name: move b.id_by_name,
+        name_by_id: move b.name_by_id,
+    }
+}
+
+pub fn TypeRegistry.id_of(reg: TypeRegistry, type_name: str) -> u32 fails { Error } {
+    match reg.id_by_name.get_cloned(type_name) {
+        .Some(id) => id,
+        .None => fail .TypeNotRegistered { type_name: type_name.clone() },
+    }
+}
+
+pub fn TypeRegistry.name_of(reg: TypeRegistry, id: u32) -> str fails { Error } {
+    if id == 0u32 {
+        fail .InvalidTypeId { id: 0i32 }
+    }
+    let idx = (id - 1u32).to_u64()
+    if idx >= reg.name_by_id.len() {
+        fail .InvalidTypeId { id: id.to_i32() }
+    }
+    match reg.name_by_id[idx] {
+        .Some(name) => name.clone(),
+        .None => fail .InvalidTypeId { id: id.to_i32() },
+    }
+}
+
+/// Write `var_u32(type_id)` followed immediately by `value`'s inline payload.
+pub fn TypeRegistry.write_unknown<T: BinaryCodec>(
+    reg: TypeRegistry,
+    type_name: str,
+    value: T,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    let id = reg.id_of(type_name)?
+    ctx.write_var_u32(id)?
+    BinaryCodec.serialize(value, mut ctx)?
+}
+
+/// Read `var_u32(type_id)` and resolve its registered `(id, type_name)` so the
+/// caller can dispatch to the concrete codec.
+pub fn TypeRegistry.read_unknown_header(
+    reg: TypeRegistry,
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> (u32, str) fails { Error } {
+    let id = ctx.read_var_u32(bytes)?
+    let name = reg.name_of(id)?
+    (id, move name)
+}
+
+/// Blood `service` interface for ambient compile-time-wired `TypeRegistry` dispatch.
+pub service TypeRegistryService {
+    fn id_of(type_name: str) -> u32 fails { Error }
+    fn name_of(id: u32) -> str fails { Error }
+}
+
+/// Empty registry layer that rejects all lookups.
+pub layer TypeRegistryService.Empty: TypeRegistryService {
+    fn id_of(type_name: str) -> u32 fails { Error } {
+        fail .TypeNotRegistered { type_name: type_name.clone() }
+    }
+    fn name_of(id: u32) -> str fails { Error } {
+        fail .InvalidTypeId { id: id.to_i32() }
+    }
+}
+
+/// Service layer backed by a `TypeRegistry` value.
+pub layer TypeRegistryService.From(reg: TypeRegistry): TypeRegistryService {
+    fn id_of(type_name: str) -> u32 fails { Error } {
+        reg.id_of(type_name)?
+    }
+    fn name_of(id: u32) -> str fails { Error } {
+        reg.name_of(id)?
+    }
+}
+
+/// Write an unknown/polymorphic value using the provided `TypeRegistryService`.
+pub fn write_unknown<T: BinaryCodec>(
+    type_name: str,
+    value: T,
+    mut ctx: SerializationContext,
+) needs { TypeRegistryService } fails { Error } {
+    let id = TypeRegistryService.id_of(type_name)?
+    ctx.write_var_u32(id)?
+    BinaryCodec.serialize(value, mut ctx)?
+}
+
+/// Read the next unknown value's `(type_id, type_name)` using the provided `TypeRegistryService`.
+pub fn read_unknown_header(
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> (u32, str) needs { TypeRegistryService } fails { Error } {
+    let id = ctx.read_var_u32(bytes)?
+    let name = TypeRegistryService.name_of(id)?
+    (id, move name)
+}

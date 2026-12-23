@@ -1,0 +1,34 @@
+namespace desert
+
+/// Per-call serialization and deserialization options.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Encode characters as big-endian UTF-16 code units for Scala wire compatibility.
+    /// Astral code points (> 0xFFFF) fail with `Error.UnsupportedCharacter`.
+    pub chars_as_u16: bool = false
+    /// Encode `BigDecimal` values as binary `(scale, BigInt)` instead of decimal text.
+    pub bigdecimal_binary: bool = false
+    /// Encode JSON values as typed binary trees instead of JSON text bytes.
+    pub json_binary: bool = false
+}
+
+pub fn Options.default() -> Options {
+    Options {}
+}
+
+/// Settings for wire compatibility with the original Scala implementation.
+pub fn Options.scala_compatible() -> Options {
+    Options { chars_as_u16: true }
+}
+
+pub fn Options.with_chars_as_u16(o: Options, enabled: bool) -> Options {
+    Options { chars_as_u16: enabled, ..o }
+}
+
+pub fn Options.with_bigdecimal_binary(o: Options, enabled: bool) -> Options {
+    Options { bigdecimal_binary: enabled, ..o }
+}
+
+pub fn Options.with_json_binary(o: Options, enabled: bool) -> Options {
+    Options { json_binary: enabled, ..o }
+}

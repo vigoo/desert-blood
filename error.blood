@@ -1,0 +1,54 @@
+namespace desert
+
+/// Errors raised during desert serialization and deserialization.
+@derive(Eq, Show)
+pub enum Error {
+    FailedToReadInput { reason: str }
+    InputEndedUnexpectedly
+    FailedToWriteOutput { reason: str }
+    SerializationFailure { message: str }
+    DeserializationFailure { message: str }
+    DeserializingNonExistingChunk { chunk: i32 }
+    NonOptionalFieldSerializedAsNone { field_name: str }
+    UnknownFieldReferenceInEvolutionStep { field_name: str }
+    UnknownSerializedEvolutionStep { code: i32 }
+    InvalidStringId { id: i32 }
+    FieldRemovedInSerializedVersion { field_name: str }
+    FieldWithoutDefaultValueIsMissing { field_name: str }
+    TypeNotRegistered { type_name: str }
+    InvalidTypeId { id: i32 }
+    SerializationUpcastError { value_type: str, target_type: str, reason: str }
+    InvalidConstructorName { name: str, type_name: str }
+    InvalidConstructorId { id: i32, type_name: str }
+    InvalidRefId { id: i32 }
+    SerializingTransientConstructor { type_name: str, constructor_name: str }
+    UnsupportedCharacter { code_point: u32 }
+    FailedToDecodeCharacter { unit: u16 }
+}
+
+/// Human-readable description of the error.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .FailedToReadInput { reason } => "Failed to read input: $reason",
+        .InputEndedUnexpectedly => "Input ended unexpectedly",
+        .FailedToWriteOutput { reason } => "Failed to write output: $reason",
+        .SerializationFailure { message } => "Serialization failure: $message",
+        .DeserializationFailure { message } => "Deserialization failure: $message",
+        .DeserializingNonExistingChunk { chunk } => "Trying to deserialize non-existing chunk #$chunk",
+        .NonOptionalFieldSerializedAsNone { field_name } => "Field $field_name is not optional but it is serialized as none",
+        .UnknownFieldReferenceInEvolutionStep { field_name } => "Evolution step refers to unknown field $field_name",
+        .UnknownSerializedEvolutionStep { code } => "Unknown serialized evolution step with code $code",
+        .InvalidStringId { id } => "Invalid string id #$id",
+        .FieldRemovedInSerializedVersion { field_name } => "Field $field_name was removed in the serialized version",
+        .FieldWithoutDefaultValueIsMissing { field_name } => "Field $field_name is missing and it has no default value",
+        .TypeNotRegistered { type_name } => "Type $type_name is not registered",
+        .InvalidTypeId { id } => "Invalid type id #$id",
+        .SerializationUpcastError { value_type, target_type, reason } => "Failed to upcast $value_type to $target_type: $reason",
+        .InvalidConstructorName { name, type_name } => "Invalid constructor name $name for type $type_name",
+        .InvalidConstructorId { id, type_name } => "Invalid constructor id $id for type $type_name",
+        .InvalidRefId { id } => "Invalid reference id #$id",
+        .SerializingTransientConstructor { type_name, constructor_name } => "Trying to serialize transient constructor $constructor_name of $type_name",
+        .UnsupportedCharacter { code_point } => "Unsupported character: $code_point",
+        .FailedToDecodeCharacter { unit } => "Failed to decode character from UTF-16 code unit $unit",
+    }
+}

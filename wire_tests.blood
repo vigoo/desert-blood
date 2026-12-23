@@ -1,0 +1,192 @@
+namespace desert
+
+fn assert_bytes_eq(got: [u8], want: [u8]) needs { std.test.Asserts } {
+    assert got.len() == want.len()
+    for i in 0..got.len() {
+        assert got[i] == want[i]
+    }
+}
+
+test "varint encoding and decoding matches wire spec" {
+    // var_u32 examples: 0 -> 00 | 127 -> 7f | 128 -> 80 01 | 16383 -> ff 7f
+    let ctx = SerializationContext.new(Options.default())
+    ctx.write_var_u32(0u32)?
+    ctx.write_var_u32(127u32)?
+    ctx.write_var_u32(128u32)?
+    ctx.write_var_u32(16383u32)?
+    ctx.write_var_u32(0xFFFFFFFFu32)?
+    let out = SerializationContext.into_vec(move ctx)
+    assert_bytes_eq(out.view_of(), [0x00u8, 0x7Fu8, 0x80u8, 0x01u8, 0xFFu8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x0Fu8])
+
+    let out_view = out.view_of()
+    let dctx = DeserializationContext.new(out_view.len(), Options.default())
+    assert dctx.read_var_u32(out_view)? == 0u32
+    assert dctx.read_var_u32(out_view)? == 127u32
+    assert dctx.read_var_u32(out_view)? == 128u32
+    assert dctx.read_var_u32(out_view)? == 16383u32
+    assert dctx.read_var_u32(out_view)? == 0xFFFFFFFFu32
+    assert dctx.is_empty()
+
+    // var_i32 examples: 10 -> 14 | -1 -> 01 | -64 -> 7f | -2 -> 03
+    let ictx = SerializationContext.new(Options.default())
+    ictx.write_var_i32(10i32)?
+    ictx.write_var_i32(-1i32)?
+    ictx.write_var_i32(-64i32)?
+    ictx.write_var_i32(-2i32)?
+    ictx.write_var_i32(std.i32.MIN)?
+    ictx.write_var_i32(std.i32.MAX)?
+    let iout = SerializationContext.into_vec(move ictx)
+    assert iout[0] == 0x14u8
+    assert iout[1] == 0x01u8
+    assert iout[2] == 0x7Fu8
+    assert iout[3] == 0x03u8
+
+    let iout_view = iout.view_of()
+    let idctx = DeserializationContext.new(iout_view.len(), Options.default())
+    assert idctx.read_var_i32(iout_view)? == 10i32
+    assert idctx.read_var_i32(iout_view)? == -1i32
+    assert idctx.read_var_i32(iout_view)? == -64i32
+    assert idctx.read_var_i32(iout_view)? == -2i32
+    assert idctx.read_var_i32(iout_view)? == std.i32.MIN
+    assert idctx.read_var_i32(iout_view)? == std.i32.MAX
+    assert idctx.is_empty()
+}
+
+test "verified wire format samples" {
+    // i32 42 -> 00 00 00 2a
+    assert_bytes_eq(serialize(42i32)?.view_of(), [0x00u8, 0x00u8, 0x00u8, 0x2Au8])
+    assert deserialize_exhaustive<i32>([0x00u8, 0x00u8, 0x00u8, 0x2Au8])? == 42i32
+
+    // Some(7i32) -> 01 00 00 00 07; None -> 00
+    let some7: Option<i32> = .Some(7i32)
+    let none_i32: Option<i32> = .None
+    assert_bytes_eq(serialize(some7)?.view_of(), [0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8])
+    assert_bytes_eq(serialize(none_i32)?.view_of(), [0x00u8])
+    assert deserialize_exhaustive<Option<i32>>([0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8])? == .Some(7i32)
+    assert deserialize_exhaustive<Option<i32>>([0x00u8])? == .None
+
+    // vec![1i32, 2, 3] -> 06 00 00 00 01 00 00 00 02 00 00 00 03
+    let v: Vec<i32> = [1i32, 2i32, 3i32]
+    assert_bytes_eq(
+        serialize(v)?.view_of(),
+        [0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8],
+    )
+    assert deserialize_exhaustive<Vec<i32>>(serialize(v)?.view_of())? == v
+
+    // Bytes [1, 2, 3, 4] -> 04 01 02 03 04
+    let b = std.bytes.Bytes.from_vec([1u8, 2u8, 3u8, 4u8])
+    assert_bytes_eq(serialize(b)?.view_of(), [0x04u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8])
+    let back_b = deserialize_exhaustive<std.bytes.Bytes>([0x04u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8])?
+    assert_bytes_eq(back_b.view_of(), [1u8, 2u8, 3u8, 4u8])
+
+    // (42i32, true) -> 00 00 00 00 2a 01
+    let pair = (42i32, true)
+    assert_bytes_eq(serialize(pair)?.view_of(), [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x2Au8, 0x01u8])
+    let back_pair = deserialize_exhaustive<(i32, bool)>([0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x2Au8, 0x01u8])?
+    assert back_pair.0 == 42i32 && back_pair.1 == true
+
+    // Map{"a" -> 1i32} -> 02 00 02 61 00 00 00 01
+    let m = Map.new<str, i32>()
+    m.insert("a", 1i32)
+    assert_bytes_eq(serialize(m)?.view_of(), [0x02u8, 0x00u8, 0x02u8, 0x61u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8])
+    let back_m = deserialize_exhaustive<Map<str, i32>>([0x02u8, 0x00u8, 0x02u8, 0x61u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8])?
+    assert back_m.len() == 1 && back_m.get_cloned("a") == .Some(1i32)
+
+    // String "hello" -> 0a 68 65 6c 6c 6f
+    assert_bytes_eq(serialize("hello")?.view_of(), [0x0Au8, 0x68u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8])
+    assert deserialize_exhaustive<str>([0x0Au8, 0x68u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8])? == "hello"
+
+    // Dedup("same", "same", "", "") -> 08 73 61 6d 65 01 00 03
+    let dctx = SerializationContext.new(Options.default())
+    BinaryCodec.serialize(DeduplicatedString.new("same"), mut dctx)?
+    BinaryCodec.serialize(DeduplicatedString.new("same"), mut dctx)?
+    BinaryCodec.serialize(DeduplicatedString.new(""), mut dctx)?
+    BinaryCodec.serialize(DeduplicatedString.new(""), mut dctx)?
+    let dout = SerializationContext.into_vec(move dctx)
+    assert_bytes_eq(dout.view_of(), [0x08u8, 0x73u8, 0x61u8, 0x6Du8, 0x65u8, 0x01u8, 0x00u8, 0x03u8])
+
+    let dout_view = dout.view_of()
+    let rdctx = DeserializationContext.new(dout_view.len(), Options.default())
+    let s1: DeduplicatedString = BinaryCodec.deserialize(dout_view, mut rdctx)?
+    let s2: DeduplicatedString = BinaryCodec.deserialize(dout_view, mut rdctx)?
+    let s3: DeduplicatedString = BinaryCodec.deserialize(dout_view, mut rdctx)?
+    let s4: DeduplicatedString = BinaryCodec.deserialize(dout_view, mut rdctx)?
+    assert s1.value == "same"
+    assert s2.value == "same"
+    assert s3.value == ""
+    assert s4.value == ""
+    assert rdctx.is_empty()
+}
+
+test "char default and scala_compatible modes" {
+    // 'A' (0x41) -> default: 41; scala: 00 41
+    assert_bytes_eq(serialize(Char.new(0x41u32))?.view_of(), [0x41u8])
+    assert_bytes_eq(
+        serialize_with_options(Char.new(0x41u32), Options.scala_compatible())?.view_of(),
+        [0x00u8, 0x41u8],
+    )
+    // 'λ' (0x03BB) -> default: bb 07
+    assert_bytes_eq(serialize(Char.new(0x03BBu32))?.view_of(), [0xBBu8, 0x07u8])
+    assert deserialize_exhaustive<Char>([0xBBu8, 0x07u8])?.code_point == 0x03BBu32
+
+    // Astral character U+1F600 fails in scala_compatible mode
+    let astral_res = try serialize_with_options(Char.new(0x1F600u32), Options.scala_compatible())
+    assert astral_res is .Err(.UnsupportedCharacter { code_point: 0x1F600u32 })
+}
+
+test "unknown-size streaming collection roundtrip" {
+    let ctx = SerializationContext.new(Options.default())
+    write_unknown_size<i32>([10i32, 20i32, 30i32], mut ctx)?
+    let bytes = SerializationContext.into_vec(move ctx)
+    let back = deserialize_exhaustive<Vec<i32>>(bytes.view_of())?
+    assert back == [10i32, 20i32, 30i32]
+}
+
+test "serialized_size matches actual serialized byte length" {
+    let items: Vec<str> = ["alpha", "beta", "gamma", ""]
+    let bytes = serialize(items)?
+    let sz = serialized_size(items)?
+    assert sz == bytes.len()
+}
+
+test "compressed byte block roundtrip and empty block" {
+    let raw = std.bytes.Bytes.new()
+    for i in 0..100u64 {
+        raw.push_str("the quick brown fox jumps over the lazy dog ")
+        let _ = i
+    }
+    let ctx = SerializationContext.new(Options.default())
+    write_compressed(raw.view_of(), mut ctx)?
+    let wire = SerializationContext.into_vec(move ctx)
+    // Compressed output should be much smaller than 4400 bytes
+    assert wire.len() < raw.len()
+
+    let wire_view = wire.view_of()
+    let dctx = DeserializationContext.new(wire_view.len(), Options.default())
+    let back = read_compressed(wire_view, mut dctx)?
+    assert dctx.is_empty()
+    assert_bytes_eq(back.view_of(), raw.view_of())
+
+    // Empty block
+    let ectx = SerializationContext.new(Options.default())
+    write_compressed([], mut ectx)?
+    let ewire = SerializationContext.into_vec(move ectx)
+    let ewire_view = ewire.view_of()
+    let edctx = DeserializationContext.new(ewire_view.len(), Options.default())
+    let eback = read_compressed(ewire_view, mut edctx)?
+    assert eback.is_empty() && edctx.is_empty()
+}
+
+test "higher-arity tuples (5-tuple and 12-tuple) roundtrip" {
+    let t5 = (1i32, "two", true, 4u64, -5i16)
+    let w5 = serialize(t5)?
+    assert w5[0] == 0u8
+    let b5 = deserialize_exhaustive<(i32, str, bool, u64, i16)>(w5.view_of())?
+    assert b5.0 == 1i32 && b5.1 == "two" && b5.2 == true && b5.3 == 4u64 && b5.4 == -5i16
+
+    let t12 = (1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8)
+    let w12 = serialize(t12)?
+    assert w12.len() == 13u64 && w12[0] == 0u8
+    let b12 = deserialize_exhaustive<(u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8)>(w12.view_of())?
+    assert b12.0 == 1u8 && b12.5 == 6u8 && b12.11 == 12u8
+}

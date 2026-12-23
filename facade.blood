@@ -1,0 +1,65 @@
+namespace desert
+
+/// Serialize a value to a `Vec<u8>` with default options.
+pub fn serialize<T: BinaryCodec>(value: T) -> Vec<u8> fails { Error } {
+    serialize_with_options(value, Options.default())?
+}
+
+/// Serialize a value to a `Vec<u8>` with custom options.
+pub fn serialize_with_options<T: BinaryCodec>(value: T, options: Options) -> Vec<u8> fails { Error } {
+    let ctx = SerializationContext.new(options)
+    BinaryCodec.serialize(value, mut ctx)?
+    SerializationContext.into_vec(move ctx)
+}
+
+/// Serialize a value to `std.bytes.Bytes` with default options.
+pub fn serialize_to_bytes<T: BinaryCodec>(value: T) -> std.bytes.Bytes fails { Error } {
+    let ctx = SerializationContext.new(Options.default())
+    BinaryCodec.serialize(value, mut ctx)?
+    SerializationContext.into_bytes(move ctx)
+}
+
+/// Serialize a value into a caller-owned `SerializationContext` (cleared first for zero-alloc reuse).
+pub fn serialize_into<T: BinaryCodec>(value: T, mut ctx: SerializationContext) fails { Error } {
+    ctx.reset()
+    BinaryCodec.serialize(value, mut ctx)?
+}
+
+/// Compute the exact serialized byte length without allocating an output buffer.
+pub fn serialized_size<T: BinaryCodec>(value: T) -> u64 fails { Error } {
+    serialized_size_with_options(value, Options.default())?
+}
+
+/// Compute the exact serialized byte length with custom options.
+pub fn serialized_size_with_options<T: BinaryCodec>(value: T, options: Options) -> u64 fails { Error } {
+    let ctx = SerializationContext.size_calculator(options)
+    BinaryCodec.serialize(value, mut ctx)?
+    ctx.size()
+}
+
+/// Deserialize a value from a borrowed byte slice with default options.
+pub fn deserialize<T: BinaryCodec>(data: [u8]) -> T fails { Error } {
+    deserialize_with_options<T>(data, Options.default())?
+}
+
+/// Deserialize a value from a borrowed byte slice with custom options.
+pub fn deserialize_with_options<T: BinaryCodec>(data: [u8], options: Options) -> T fails { Error } {
+    let ctx = DeserializationContext.new(data.len(), options)
+    BinaryCodec.deserialize(data, mut ctx)?
+}
+
+/// Deserialize a value and verify that all bytes in `data` were consumed.
+pub fn deserialize_exhaustive<T: BinaryCodec>(data: [u8]) -> T fails { Error } {
+    deserialize_exhaustive_with_options<T>(data, Options.default())?
+}
+
+/// Deserialize a value with custom options and verify all bytes were consumed.
+pub fn deserialize_exhaustive_with_options<T: BinaryCodec>(data: [u8], options: Options) -> T fails { Error } {
+    let ctx = DeserializationContext.new(data.len(), options)
+    let value: T = BinaryCodec.deserialize(data, mut ctx)?
+    if !ctx.is_empty() {
+        let rem = ctx.remaining()
+        fail .DeserializationFailure { message: "Trailing $rem bytes after deserialization" }
+    }
+    value
+}

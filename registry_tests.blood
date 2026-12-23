@@ -1,0 +1,72 @@
+namespace desert
+
+@derive(Eq, Show, desert.BinaryCodec)
+struct UserCreated {
+    id: i32
+    name: DeduplicatedString
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+struct UserRenamed {
+    id: i32
+    new_name: DeduplicatedString
+}
+
+test "TypeRegistry sequential ids, placeholders, errors, and service wiring" {
+    let b = TypeRegistry.builder()
+    assert b.register("myapp.UserCreated")? == 1u32
+    assert b.register_placeholder() == 2u32
+    assert b.register("myapp.UserRenamed")? == 3u32
+
+    // Duplicate registration fails
+    let dup_res = try b.register("myapp.UserCreated")
+    assert dup_res is .Err(.SerializationFailure { .. })
+
+    let reg = TypeRegistryBuilder.finish(move b)
+    assert reg.id_of("myapp.UserCreated")? == 1u32
+    assert reg.id_of("myapp.UserRenamed")? == 3u32
+    assert reg.name_of(1u32)? == "myapp.UserCreated"
+    assert reg.name_of(3u32)? == "myapp.UserRenamed"
+
+    // Placeholder ID 2 fails with InvalidTypeId
+    let ph_res = try reg.name_of(2u32)
+    assert ph_res is .Err(.InvalidTypeId { id: 2i32 })
+
+    // Test Blood service/layer wiring + shared dedup string state across write_unknown calls!
+    provide { TypeRegistryService.From(reg) } {
+        let ctx = SerializationContext.new(Options.default())
+        write_unknown(
+            "myapp.UserCreated",
+            UserCreated { id: 10i32, name: DeduplicatedString.new("Ada") },
+            mut ctx,
+        )?
+        write_unknown(
+            "myapp.UserRenamed",
+            UserRenamed { id: 10i32, new_name: DeduplicatedString.new("Ada") },
+            mut ctx,
+        )?
+        let wire = SerializationContext.into_vec(move ctx)
+        // First byte is var_u32(1) = 0x01; second message shares dedup string "Ada" (id 1 -> 0x01)!
+        assert wire[0] == 0x01u8
+
+        let wv = wire.view_of()
+        let dctx = DeserializationContext.new(wv.len(), Options.default())
+        let h1 = read_unknown_header(wv, mut dctx)?
+        assert h1.0 == 1u32 && h1.1 == "myapp.UserCreated"
+        let u1: UserCreated = BinaryCodec.deserialize(wv, mut dctx)?
+        assert u1 == UserCreated { id: 10i32, name: DeduplicatedString.new("Ada") }
+
+        let h2 = read_unknown_header(wv, mut dctx)?
+        assert h2.0 == 3u32 && h2.1 == "myapp.UserRenamed"
+        let u2: UserRenamed = BinaryCodec.deserialize(wv, mut dctx)?
+        assert u2 == UserRenamed { id: 10i32, new_name: DeduplicatedString.new("Ada") }
+        assert dctx.is_empty()
+    }
+
+    // Empty registry layer rejects unregistered type
+    provide { TypeRegistryService.Empty } {
+        let ctx = SerializationContext.new(Options.default())
+        let unreg = try write_unknown("myapp.UserCreated", UserCreated { id: 1i32, name: DeduplicatedString.new("x") }, mut ctx)
+        assert unreg is .Err(.TypeNotRegistered { type_name: "myapp.UserCreated" })
+    }
+}

@@ -1,0 +1,40 @@
+namespace desert
+
+/// Write a byte slice as a desert compressed byte block:
+/// `var_u32(uncompressed_len)` + `var_u32(compressed_len)` + raw RFC 1951 DEFLATE stream.
+///
+/// Uses Blood's built-in `std.compress.deflate` with zero external dependencies.
+pub fn write_compressed(data: [u8], mut ctx: SerializationContext) fails { Error } {
+    let uncompressed_len = data.len()
+    if uncompressed_len > 0xFFFFFFFFu64 {
+        fail .SerializationFailure { message: "Compressed block too large: $uncompressed_len bytes" }
+    }
+    let compressed = std.compress.deflate.deflate(data)
+    let compressed_len = compressed.len()
+    if compressed_len > 0xFFFFFFFFu64 {
+        fail .SerializationFailure { message: "Compressed output too large: $compressed_len bytes" }
+    }
+    ctx.write_var_u32(uncompressed_len.to_u32())?
+    ctx.write_var_u32(compressed_len.to_u32())?
+    if compressed_len > 0 {
+        ctx.write_bytes(compressed.view_of())?
+    }
+}
+
+/// Read a desert compressed byte block back into a `Vec<u8>`.
+pub fn read_compressed(bytes: [u8], mut ctx: DeserializationContext) -> Vec<u8> fails { Error } {
+    let uncompressed_len = ctx.read_var_u32(bytes)?.to_u64()
+    let compressed_len = ctx.read_var_u32(bytes)?.to_u64()
+    let compressed_slice = ctx.read_bytes_view(bytes, compressed_len)?
+    if uncompressed_len == 0 && compressed_len == 0 {
+        return []
+    }
+    let out = std.compress.deflate.inflate_raw(compressed_slice, uncompressed_len) catch {
+        _ => fail .DeserializationFailure { message: "Failed to inflate DEFLATE block" },
+    }
+    if out.len() != uncompressed_len {
+        let got = out.len()
+        fail .DeserializationFailure { message: "Inflated length mismatch: expected $uncompressed_len, got $got" }
+    }
+    out
+}

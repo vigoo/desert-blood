@@ -1,0 +1,355 @@
+namespace desert
+
+/// Compile-time attributes accepted on `@desert.BinaryCodec(...)` for structs,
+/// enums, variants, and fields.
+pub struct Attrs {
+    /// Chronological evolution steps, e.g. `"added(theme), made_optional(nickname), removed(old)"`.
+    pub evolution: str = ""
+    /// Serialize a single-field struct or unit/single-field variant without an ADT wrapper.
+    pub transparent: bool = false
+    /// Assign enum constructor IDs in lexicographical variant-name order.
+    pub sorted_constructors: bool = false
+    /// Skip field on wire (reconstructed via default) or reject variant on serialize.
+    pub transient: bool = false
+    /// Use `std.Default.default()` for missing `FieldAdded` or `transient` fields.
+    pub default: bool = false
+    /// Optional type name for `TypeRegistry` registration.
+    pub type_id: str = ""
+}
+
+/// Core binary codec trait and `@derive(desert.BinaryCodec)` target.
+@deriver(
+    desert.derive_codec,
+    attrs: desert.Attrs,
+    uses: [
+        desert.SerializationContext.write_u8,
+        desert.DeserializationContext.read_u8,
+        desert.write_constructor_idx,
+        desert.read_enum_header,
+        desert.invalid_constructor_error,
+        desert.AdtWriter.new_fast,
+        desert.AdtWriter.write_chunk_field,
+        desert.AdtWriter.write_header_chunk_size,
+        desert.write_header_made_optional,
+        desert.write_header_removed,
+        desert.AdtWriter.flush_chunks,
+        desert.AdtReader.new_fast,
+        desert.AdtReader.read_chunk_field,
+        desert.AdtReader.read_chunk_optional_field,
+        desert.Error,
+        std.Option,
+        std.Default,
+        desert.AdtWriter,
+        desert.AdtReader,
+    ],
+)
+pub trait BinaryCodec {
+    fn serialize(x: Self, mut ctx: SerializationContext) fails { Error }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> Self from {} fails { Error }
+}
+
+/// Context threaded through serialization.
+///
+/// Writes directly into `buf` (zero virtual dispatch) or counts bytes in
+/// `size_only` mode (zero heap allocation). `chunk_stack` starts empty (0 heap
+/// allocations on V0 records) and diverts writes into per-generation buffers
+/// when serializing evolved records.
+pub struct SerializationContext {
+    pub buf: std.bytes.Bytes
+    pub state: SessionState
+    pub options: Options
+    priv size_only: bool
+    priv total_bytes: u64
+    priv chunk_stack: Vec<std.bytes.Bytes>
+}
+
+pub fn SerializationContext.new(options: Options) -> SerializationContext {
+    SerializationContext {
+        buf: std.bytes.Bytes.with_capacity(128),
+        state: SessionState.new(),
+        options,
+        size_only: false,
+        total_bytes: 0,
+        chunk_stack: [],
+    }
+}
+
+pub fn SerializationContext.with_capacity(cap: u64, options: Options) -> SerializationContext {
+    SerializationContext {
+        buf: std.bytes.Bytes.with_capacity(cap),
+        state: SessionState.new(),
+        options,
+        size_only: false,
+        total_bytes: 0,
+        chunk_stack: [],
+    }
+}
+
+/// Create a context reusing a caller-provided `std.bytes.Bytes` buffer (cleared first).
+pub fn SerializationContext.from_bytes(move buf: std.bytes.Bytes, options: Options) -> SerializationContext {
+    buf.clear()
+    SerializationContext {
+        buf: move buf,
+        state: SessionState.new(),
+        options,
+        size_only: false,
+        total_bytes: 0,
+        chunk_stack: [],
+    }
+}
+
+/// Create a size-counting context that allocates no output buffer.
+pub fn SerializationContext.size_calculator(options: Options) -> SerializationContext {
+    SerializationContext {
+        buf: std.bytes.Bytes.new(),
+        state: SessionState.new(),
+        options,
+        size_only: true,
+        total_bytes: 0,
+        chunk_stack: [],
+    }
+}
+
+/// Reset the context (buffer + session state) for zero-allocation reuse in hot loops.
+pub fn SerializationContext.reset(mut ctx: SerializationContext) {
+    ctx.buf.clear()
+    ctx.state.clear()
+    ctx.total_bytes = 0
+    ctx.chunk_stack.clear()
+}
+
+pub fn SerializationContext.size(ctx: SerializationContext) -> u64 {
+    if ctx.size_only { ctx.total_bytes } else { ctx.buf.len() }
+}
+
+pub fn SerializationContext.is_size_only(ctx: SerializationContext) -> bool {
+    ctx.size_only
+}
+
+pub fn SerializationContext.view_of(ctx: SerializationContext) -> [u8] from { ctx } {
+    ctx.buf.view_of()
+}
+
+pub fn SerializationContext.into_vec(move ctx: SerializationContext) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(move ctx.buf)
+}
+
+pub fn SerializationContext.into_bytes(move ctx: SerializationContext) -> std.bytes.Bytes {
+    move ctx.buf
+}
+
+/// Divert subsequent writes to `buf` until `pop_chunk_buffer` is called.
+pub fn SerializationContext.push_chunk_buffer(
+    mut ctx: SerializationContext,
+    move buf: std.bytes.Bytes,
+) {
+    ctx.chunk_stack.push(move buf)
+}
+
+/// Stop diverting writes and return the active chunk buffer.
+pub fn SerializationContext.pop_chunk_buffer(
+    mut ctx: SerializationContext,
+) -> std.bytes.Bytes fails { Error } {
+    ctx.chunk_stack.pop() catch {
+        NotFound => fail .SerializationFailure { message: "chunk buffer stack underflow" },
+    }
+}
+
+pub fn SerializationContext.write_u8(mut ctx: SerializationContext, value: u8) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        ctx.chunk_stack[n - 1].push_byte(value)
+    } else if ctx.size_only {
+        ctx.total_bytes += 1
+    } else {
+        ctx.buf.push_byte(value)
+    }
+}
+
+pub fn SerializationContext.write_i8(mut ctx: SerializationContext, value: i8) fails { Error } {
+    ctx.write_u8(value.to_u8())?
+}
+
+pub fn SerializationContext.write_bytes(mut ctx: SerializationContext, bytes: [u8]) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        ctx.chunk_stack[n - 1].push_bytes(bytes)
+    } else if ctx.size_only {
+        ctx.total_bytes += bytes.len()
+    } else {
+        ctx.buf.push_bytes(bytes)
+    }
+}
+
+pub fn SerializationContext.write_u16(mut ctx: SerializationContext, value: u16) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        ctx.chunk_stack[n - 1].push_u16_be(value)
+    } else if ctx.size_only {
+        ctx.total_bytes += 2
+    } else {
+        ctx.buf.push_u16_be(value)
+    }
+}
+
+pub fn SerializationContext.write_i16(mut ctx: SerializationContext, value: i16) fails { Error } {
+    ctx.write_u16(value.to_u16())?
+}
+
+pub fn SerializationContext.write_u32(mut ctx: SerializationContext, value: u32) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        ctx.chunk_stack[n - 1].push_u32_be(value)
+    } else if ctx.size_only {
+        ctx.total_bytes += 4
+    } else {
+        ctx.buf.push_u32_be(value)
+    }
+}
+
+pub fn SerializationContext.write_i32(mut ctx: SerializationContext, value: i32) fails { Error } {
+    ctx.write_u32(value.to_u32())?
+}
+
+pub fn SerializationContext.write_u64(mut ctx: SerializationContext, value: u64) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        ctx.chunk_stack[n - 1].push_u64_be(value)
+    } else if ctx.size_only {
+        ctx.total_bytes += 8
+    } else {
+        ctx.buf.push_u64_be(value)
+    }
+}
+
+pub fn SerializationContext.write_i64(mut ctx: SerializationContext, value: i64) fails { Error } {
+    ctx.write_u64(value.to_u64())?
+}
+
+pub fn SerializationContext.write_f32(mut ctx: SerializationContext, value: f32) fails { Error } {
+    ctx.write_u32(std.f32.to_bits(value))?
+}
+
+pub fn SerializationContext.write_f64(mut ctx: SerializationContext, value: f64) fails { Error } {
+    ctx.write_u64(std.f64.to_bits(value))?
+}
+
+pub fn SerializationContext.write_var_u32(mut ctx: SerializationContext, value: u32) fails { Error } {
+    let n = ctx.chunk_stack.len()
+    if n > 0 {
+        push_var_u32(mut ctx.chunk_stack[n - 1], value)
+    } else if ctx.size_only {
+        ctx.total_bytes += var_u32_len(value)
+    } else {
+        push_var_u32(mut ctx.buf, value)
+    }
+}
+
+pub fn SerializationContext.write_var_i32(mut ctx: SerializationContext, value: i32) fails { Error } {
+    ctx.write_var_u32(zigzag_encode_i32(value))?
+}
+
+pub fn SerializationContext.write_str_raw(mut ctx: SerializationContext, s: str) fails { Error } {
+    ctx.write_bytes(s)?
+}
+
+/// Context threaded through deserialization.
+pub struct DeserializationContext {
+    pub input: BinaryInput
+    pub state: SessionState
+    pub options: Options
+}
+
+pub fn DeserializationContext.new(len: u64, options: Options) -> DeserializationContext {
+    DeserializationContext {
+        input: BinaryInput.new(len),
+        state: SessionState.new(),
+        options,
+    }
+}
+
+/// Reset cursor and session state for zero-allocation reuse across buffers.
+pub fn DeserializationContext.reset(mut ctx: DeserializationContext, len: u64) {
+    ctx.input.reset(len)
+    ctx.state.clear()
+}
+
+pub fn DeserializationContext.pos(ctx: DeserializationContext) -> u64 {
+    ctx.input.pos()
+}
+
+pub fn DeserializationContext.remaining(ctx: DeserializationContext) -> u64 {
+    ctx.input.remaining()
+}
+
+pub fn DeserializationContext.is_empty(ctx: DeserializationContext) -> bool {
+    ctx.input.is_empty()
+}
+
+pub fn DeserializationContext.skip_bytes(mut ctx: DeserializationContext, count: u64) fails { Error } {
+    ctx.input.skip_bytes(count)?
+}
+
+pub fn DeserializationContext.push_region(mut ctx: DeserializationContext, bytes: [u8], start: u64, size: u64) fails { Error } {
+    ctx.input.push_region(bytes, start, size)?
+}
+
+pub fn DeserializationContext.pop_region(mut ctx: DeserializationContext) -> (u64, u64) {
+    ctx.input.pop_region()
+}
+
+pub fn DeserializationContext.read_u8(mut ctx: DeserializationContext, bytes: [u8]) -> u8 fails { Error } {
+    ctx.input.read_u8(bytes)?
+}
+
+pub fn DeserializationContext.read_i8(mut ctx: DeserializationContext, bytes: [u8]) -> i8 fails { Error } {
+    ctx.input.read_i8(bytes)?
+}
+
+pub fn DeserializationContext.read_u16(mut ctx: DeserializationContext, bytes: [u8]) -> u16 fails { Error } {
+    ctx.input.read_u16(bytes)?
+}
+
+pub fn DeserializationContext.read_i16(mut ctx: DeserializationContext, bytes: [u8]) -> i16 fails { Error } {
+    ctx.input.read_i16(bytes)?
+}
+
+pub fn DeserializationContext.read_u32(mut ctx: DeserializationContext, bytes: [u8]) -> u32 fails { Error } {
+    ctx.input.read_u32(bytes)?
+}
+
+pub fn DeserializationContext.read_i32(mut ctx: DeserializationContext, bytes: [u8]) -> i32 fails { Error } {
+    ctx.input.read_i32(bytes)?
+}
+
+pub fn DeserializationContext.read_u64(mut ctx: DeserializationContext, bytes: [u8]) -> u64 fails { Error } {
+    ctx.input.read_u64(bytes)?
+}
+
+pub fn DeserializationContext.read_i64(mut ctx: DeserializationContext, bytes: [u8]) -> i64 fails { Error } {
+    ctx.input.read_i64(bytes)?
+}
+
+pub fn DeserializationContext.read_f32(mut ctx: DeserializationContext, bytes: [u8]) -> f32 fails { Error } {
+    ctx.input.read_f32(bytes)?
+}
+
+pub fn DeserializationContext.read_f64(mut ctx: DeserializationContext, bytes: [u8]) -> f64 fails { Error } {
+    ctx.input.read_f64(bytes)?
+}
+
+pub fn DeserializationContext.read_var_u32(mut ctx: DeserializationContext, bytes: [u8]) -> u32 fails { Error } {
+    ctx.input.read_var_u32(bytes)?
+}
+
+pub fn DeserializationContext.read_var_i32(mut ctx: DeserializationContext, bytes: [u8]) -> i32 fails { Error } {
+    ctx.input.read_var_i32(bytes)?
+}
+
+pub fn DeserializationContext.read_bytes_view(mut ctx: DeserializationContext, bytes: [u8], count: u64) -> [u8] from { bytes } fails { Error } {
+    ctx.input.read_bytes_view(bytes, count)?
+}
+
+pub fn DeserializationContext.read_bytes_vec(mut ctx: DeserializationContext, bytes: [u8], count: u64) -> Vec<u8> fails { Error } {
+    ctx.input.read_bytes_vec(bytes, count)?
+}

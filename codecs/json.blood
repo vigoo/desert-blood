@@ -1,0 +1,150 @@
+namespace desert
+
+// BinaryCodec for `std.json.Value`:
+// - Default (`options.json_binary == false`): UTF-8 JSON bytes as a byte block.
+// - Binary (`options.json_binary == true`): compact typed binary tree (tags 0..9).
+
+priv const JSON_NULL: u8 = 0
+priv const JSON_FALSE: u8 = 1
+priv const JSON_TRUE: u8 = 2
+priv const JSON_I64: u8 = 3
+priv const JSON_U64: u8 = 4
+priv const JSON_F64: u8 = 5
+priv const JSON_DECIMAL_STRING: u8 = 6
+priv const JSON_STRING: u8 = 7
+priv const JSON_ARRAY: u8 = 8
+priv const JSON_OBJECT: u8 = 9
+
+priv fn serialize_json_binary(v: std.json.Value, mut ctx: SerializationContext) fails { Error } {
+    match v {
+        .Null => ctx.write_u8(JSON_NULL)?,
+        .Bool { value } => ctx.write_u8(if value { JSON_TRUE } else { JSON_FALSE })?,
+        .Number { value } => {
+            let opt_i: Option<i64> = try std.num.parse_i64(value.text)
+            let opt_u: Option<u64> = try std.num.parse_u64(value.text)
+            let opt_f: Option<f64> = try std.num.parse_f64(value.text)
+            if opt_i is .Some(n) {
+                ctx.write_u8(JSON_I64)?
+                ctx.write_i64(n)?
+            } else if opt_u is .Some(n) {
+                ctx.write_u8(JSON_U64)?
+                ctx.write_u64(n)?
+            } else if opt_f is .Some(f) {
+                if std.f64.is_finite(f) {
+                    ctx.write_u8(JSON_F64)?
+                    ctx.write_f64(f)?
+                } else {
+                    ctx.write_u8(JSON_DECIMAL_STRING)?
+                    write_str(value.text, mut ctx)?
+                }
+            } else {
+                ctx.write_u8(JSON_DECIMAL_STRING)?
+                write_str(value.text, mut ctx)?
+            }
+        }
+        .Str { value } => {
+            ctx.write_u8(JSON_STRING)?
+            write_str(value, mut ctx)?
+        }
+        .List { items } => {
+            let len = items.len()
+            if len > 0x7FFFFFFFu64 {
+                fail .SerializationFailure { message: "JSON array too large: $len" }
+            }
+            ctx.write_u8(JSON_ARRAY)?
+            ctx.write_var_i32(len.to_i32())?
+            for i in 0..len {
+                serialize_json_binary(items.get(i), mut ctx)?
+            }
+        }
+        .Object { keys, values } => {
+            let len = keys.len()
+            if len > 0x7FFFFFFFu64 {
+                fail .SerializationFailure { message: "JSON object too large: $len" }
+            }
+            ctx.write_u8(JSON_OBJECT)?
+            ctx.write_var_i32(len.to_i32())?
+            for i in 0..len {
+                write_str(keys.get(i), mut ctx)?
+                serialize_json_binary(values.get(i), mut ctx)?
+            }
+        }
+    }
+}
+
+priv fn deserialize_json_binary(bytes: [u8], mut ctx: DeserializationContext) -> std.json.Value fails { Error } {
+    let tag = ctx.read_u8(bytes)?
+    if tag == JSON_NULL {
+        .Null
+    } else if tag == JSON_FALSE {
+        .Bool { value: false }
+    } else if tag == JSON_TRUE {
+        .Bool { value: true }
+    } else if tag == JSON_I64 {
+        let n = ctx.read_i64(bytes)?
+        std.json.Value.from_i64(n)
+    } else if tag == JSON_U64 {
+        let n = ctx.read_u64(bytes)?
+        std.json.Value.from_u64(n)
+    } else if tag == JSON_F64 {
+        let f = ctx.read_f64(bytes)?
+        if !std.f64.is_finite(f) {
+            fail .DeserializationFailure { message: "Non-finite f64 in JSON binary stream" }
+        }
+        std.json.Value.from_f64(f)
+    } else if tag == JSON_DECIMAL_STRING {
+        let text = read_str(bytes, mut ctx)?
+        .Number { value: std.json.Number { text } }
+    } else if tag == JSON_STRING {
+        .Str { value: read_str(bytes, mut ctx)? }
+    } else if tag == JSON_ARRAY {
+        let count = ctx.read_var_i32(bytes)?
+        if count < 0i32 {
+            fail .DeserializationFailure { message: "Negative JSON array length: $count" }
+        }
+        let n = count.to_u64()
+        let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(if n < ctx.remaining() { n } else { ctx.remaining() })
+        for _i in 0..n {
+            items.push(deserialize_json_binary(bytes, mut ctx)?)
+        }
+        .List { items: move items.items }
+    } else if tag == JSON_OBJECT {
+        let count = ctx.read_var_i32(bytes)?
+        if count < 0i32 {
+            fail .DeserializationFailure { message: "Negative JSON object length: $count" }
+        }
+        let n = count.to_u64()
+        let cap = if n < ctx.remaining() { n } else { ctx.remaining() }
+        let keys = Vec.with_capacity<str>(cap)
+        let vals = Vec.with_capacity<std.json.Value>(cap)
+        for _i in 0..n {
+            keys.push(read_str(bytes, mut ctx)?)
+            vals.push(deserialize_json_binary(bytes, mut ctx)?)
+        }
+        .Object { keys: move keys.items, values: move vals.items }
+    } else {
+        fail .DeserializationFailure { message: "Invalid binary JSON tag: $tag" }
+    }
+}
+
+impl BinaryCodec for std.json.Value {
+    fn serialize(x: std.json.Value, mut ctx: SerializationContext) fails { Error } {
+        if ctx.options.json_binary {
+            serialize_json_binary(x, mut ctx)?
+        } else {
+            let encoded = x.encode()
+            write_byte_block(encoded, mut ctx)?
+        }
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.json.Value fails { Error } {
+        if ctx.options.json_binary {
+            deserialize_json_binary(bytes, mut ctx)?
+        } else {
+            let len = ctx.read_var_u32(bytes)?.to_u64()
+            let slice = ctx.read_bytes_view(bytes, len)?
+            std.json.Value.parse_bytes(slice) catch {
+                _ => fail .DeserializationFailure { message: "Failed to parse JSON value" },
+            }
+        }
+    }
+}

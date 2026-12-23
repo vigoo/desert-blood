@@ -1,0 +1,143 @@
+namespace desert
+
+// Granular unit and edge-case tests covering floats, nested evolution,
+// chunk > 0 FieldMadeOptional, unknown-size collections, OrderedMap ordering,
+// Result wire tags, and context reset isolation.
+
+test "float special values preserve exact IEEE-754 bit patterns" {
+    let f32_cases: [f32; 7] = [0.0f32, -0.0f32, 1.0f32, -1.5f32, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NAN]
+    for v in f32_cases {
+        let back = deserialize_exhaustive<f32>(serialize(v)?.view_of())?
+        assert std.f32.to_bits(back) == std.f32.to_bits(v)
+    }
+
+    let f64_cases: [f64; 7] = [0.0f64, -0.0f64, 1.0f64, -3.141592653589793f64, std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.NAN]
+    for v in f64_cases {
+        let back = deserialize_exhaustive<f64>(serialize(v)?.view_of())?
+        assert std.f64.to_bits(back) == std.f64.to_bits(v)
+    }
+}
+
+test "Result Ok and Err exact wire bytes and roundtrip" {
+    let ok_val: Result<i32, str> = .Ok(42i32)
+    let err_val: Result<i32, str> = .Err("bad")
+    assert_bytes_eq(serialize(ok_val)?.view_of(), [0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x2Au8])
+    assert_bytes_eq(serialize(err_val)?.view_of(), [0x00u8, 0x06u8, 0x62u8, 0x61u8, 0x64u8])
+    assert deserialize_exhaustive<Result<i32, str>>(serialize(ok_val)?.view_of())? == ok_val
+    assert deserialize_exhaustive<Result<i32, str>>(serialize(err_val)?.view_of())? == err_val
+}
+
+test "OrderedMap preserves insertion order across roundtrip" {
+    let m = std.OrderedMap.new<str, i32>()
+    m.insert("zebra", 1i32)
+    m.insert("alpha", 2i32)
+    m.insert("middle", 3i32)
+    let wire = serialize(m)?
+    let back = deserialize_exhaustive<std.OrderedMap<str, i32>>(wire.view_of())?
+    assert back.len() == 3
+    let ks: Vec<str> = []
+    let vs: Vec<i32> = []
+    back.for_each { k, v =>
+        ks.push(k.clone())
+        vs.push(v)
+    }
+    assert ks == ["zebra", "alpha", "middle"]
+    assert vs == [1i32, 2i32, 3i32]
+}
+
+test "unknown-size streaming Map, OrderedMap, and Set decoding" {
+    // Unknown-size Set: var_i32(-1) [0x01], (0x01 + str)*, 0x00
+    let sctx = SerializationContext.new(Options.default())
+    write_unknown_size<str>(["one", "two", "three"], mut sctx)?
+    let swire = SerializationContext.into_vec(move sctx)
+    let set_back = deserialize_exhaustive<Set<str>>(swire.view_of())?
+    assert set_back.len() == 3 && set_back.contains("one") && set_back.contains("two") && set_back.contains("three")
+
+    // Unknown-size Map / OrderedMap: var_i32(-1), (0x01 + 2-tuple(0x00, k, v))*, 0x00
+    let mctx = SerializationContext.new(Options.default())
+    write_unknown_size<(str, i32)>([("k1", 10i32), ("k2", 20i32)], mut mctx)?
+    let mwire = SerializationContext.into_vec(move mctx)
+    let map_back = deserialize_exhaustive<Map<str, i32>>(mwire.view_of())?
+    assert map_back.len() == 2 && map_back.get_cloned("k1") == .Some(10i32) && map_back.get_cloned("k2") == .Some(20i32)
+    let omap_back = deserialize_exhaustive<std.OrderedMap<str, i32>>(mwire.view_of())?
+    assert omap_back.len() == 2 && omap_back.get_cloned("k2") == .Some(20i32)
+}
+
+// FieldMadeOptional on an added chunk (chunk > 0)
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(extra)")
+struct ChunkOptV1 {
+    base: i32
+    extra: str = "def"
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(extra), made_optional(extra)")
+struct ChunkOptV2 {
+    base: i32
+    extra: Option<str>
+}
+
+test "FieldMadeOptional on chunk > 0 works bidirectionally" {
+    // V1 -> V2 wraps bare chunk-1 value in Some
+    let v1 = ChunkOptV1 { base: 7i32, extra: "hi" }
+    let w1 = serialize(v1)?
+    assert deserialize_exhaustive<ChunkOptV2>(w1.view_of())? == ChunkOptV2 { base: 7i32, extra: .Some("hi") }
+
+    // V2(Some) -> V1 unwraps cleanly
+    let v2_some = ChunkOptV2 { base: 7i32, extra: .Some("hi") }
+    let w2s = serialize(v2_some)?
+    assert deserialize_exhaustive<ChunkOptV1>(w2s.view_of())? == v1
+
+    // V2(None) -> V1 fails NonOptionalFieldSerializedAsNone("extra")
+    let v2_none = ChunkOptV2 { base: 7i32, extra: .None }
+    let w2n = serialize(v2_none)?
+    let res = try deserialize_exhaustive<ChunkOptV1>(w2n.view_of())
+    assert res is .Err(.NonOptionalFieldSerializedAsNone { field_name: "extra" })
+}
+
+// Nested evolved records (verifies chunk_stack nesting depth >= 2)
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(tag)")
+struct InnerEvolved {
+    id: i32
+    tag: str = "inner"
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(child)")
+struct OuterEvolved {
+    name: str
+    @desert.BinaryCodec(default)
+    child: Option<InnerEvolved>
+}
+
+test "nested evolved records roundtrip cleanly through chunk_stack" {
+    let o = OuterEvolved {
+        name: "root",
+        child: .Some(InnerEvolved { id: 99i32, tag: "leaf" }),
+    }
+    let wire = serialize(o)?
+    assert deserialize_exhaustive<OuterEvolved>(wire.view_of())? == o
+}
+
+test "context reset isolates deduplicated string sessions" {
+    let ctx = SerializationContext.new(Options.default())
+    let dctx = DeserializationContext.new(0, Options.default())
+
+    // Session 1: "first" gets id 1
+    serialize_into(DeduplicatedString.new("first"), mut ctx)?
+    let w1 = ctx.view_of()
+    let w1_len = w1.len()
+    dctx.reset(w1_len)
+    let s1: DeduplicatedString = BinaryCodec.deserialize(w1, mut dctx)?
+    assert s1.value == "first"
+
+    // Session 2 after reset: "first" must be written inline again (not as -1 back-ref!)
+    serialize_into(DeduplicatedString.new("first"), mut ctx)?
+    let w2 = ctx.view_of()
+    assert w2.len() == w1_len
+    dctx.reset(w2.len())
+    let s2: DeduplicatedString = BinaryCodec.deserialize(w2, mut dctx)?
+    assert s2.value == "first"
+}

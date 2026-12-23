@@ -1,0 +1,119 @@
+namespace desert
+
+// BinaryCodec implementations for `std.time` types:
+// `Weekday`, `Date`, `TimeOfDay`, `DateTime`, and `Timestamp`.
+
+impl BinaryCodec for std.time.Weekday {
+    fn serialize(w: std.time.Weekday, mut ctx: SerializationContext) fails { Error } {
+        let code: i8 = match w {
+            .Mon => 1i8,
+            .Tue => 2i8,
+            .Wed => 3i8,
+            .Thu => 4i8,
+            .Fri => 5i8,
+            .Sat => 6i8,
+            .Sun => 7i8,
+        }
+        ctx.write_i8(code)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Weekday fails { Error } {
+        let code = ctx.read_i8(bytes)?
+        if code == 1i8 { .Mon }
+        else if code == 2i8 { .Tue }
+        else if code == 3i8 { .Wed }
+        else if code == 4i8 { .Thu }
+        else if code == 5i8 { .Fri }
+        else if code == 6i8 { .Sat }
+        else if code == 7i8 { .Sun }
+        else { fail .DeserializationFailure { message: "Invalid weekday: $code" } }
+    }
+}
+
+impl BinaryCodec for std.time.Date {
+    fn serialize(d: std.time.Date, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_var_u32(d.year.to_u32())?
+        ctx.write_u8(d.month)?
+        ctx.write_u8(d.day)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Date fails { Error } {
+        let year = ctx.read_var_u32(bytes)?.to_i32()
+        let raw_month = ctx.read_u8(bytes)?
+        let raw_day = ctx.read_u8(bytes)?
+        let .Some(month) = std.time.Month.check(raw_month) else {
+            fail .DeserializationFailure { message: "Invalid month: $raw_month" }
+        }
+        let .Some(day) = std.time.Day.check(raw_day) else {
+            fail .DeserializationFailure { message: "Invalid day: $raw_day" }
+        }
+        std.time.date(year, month, day) catch {
+            _ => fail .DeserializationFailure { message: "Invalid calendar date: $year-$raw_month-$raw_day" },
+        }
+    }
+}
+
+impl BinaryCodec for std.time.TimeOfDay {
+    fn serialize(t: std.time.TimeOfDay, mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(t.hour)?
+        ctx.write_u8(t.minute)?
+        ctx.write_u8(t.second)?
+        ctx.write_var_u32(t.nano)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.TimeOfDay fails { Error } {
+        let raw_h = ctx.read_u8(bytes)?
+        let raw_m = ctx.read_u8(bytes)?
+        let raw_s = ctx.read_u8(bytes)?
+        let raw_ns = ctx.read_var_u32(bytes)?
+        let .Some(hour) = std.time.Hour.check(raw_h) else {
+            fail .DeserializationFailure { message: "Invalid hour: $raw_h" }
+        }
+        let .Some(minute) = std.time.Minute.check(raw_m) else {
+            fail .DeserializationFailure { message: "Invalid minute: $raw_m" }
+        }
+        let .Some(second) = std.time.Second.check(raw_s) else {
+            fail .DeserializationFailure { message: "Invalid second: $raw_s" }
+        }
+        let .Some(nano) = std.time.Nano.check(raw_ns) else {
+            fail .DeserializationFailure { message: "Invalid nanosecond: $raw_ns" }
+        }
+        std.time.TimeOfDay { hour, minute, second, nano }
+    }
+}
+
+impl BinaryCodec for std.time.DateTime {
+    fn serialize(dt: std.time.DateTime, mut ctx: SerializationContext) fails { Error } {
+        BinaryCodec.serialize(dt.date, mut ctx)?
+        BinaryCodec.serialize(dt.time, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.DateTime fails { Error } {
+        let date: std.time.Date = BinaryCodec.deserialize(bytes, mut ctx)?
+        let time: std.time.TimeOfDay = BinaryCodec.deserialize(bytes, mut ctx)?
+        std.time.DateTime { date, time }
+    }
+}
+
+priv const NANOS_PER_SEC: i64 = 1000000000
+
+impl BinaryCodec for std.time.Timestamp {
+    fn serialize(t: std.time.Timestamp, mut ctx: SerializationContext) fails { Error } {
+        // Floor-divide nanoseconds into (seconds, subsec_nanos in 0..1_000_000_000).
+        let q = t.ns / NANOS_PER_SEC
+        let r = t.ns % NANOS_PER_SEC
+        let secs = if r < 0 { q - 1 } else { q }
+        let nanos = if r < 0 { r + NANOS_PER_SEC } else { r }
+        ctx.write_i64(secs)?
+        ctx.write_u32(nanos.to_u32())?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> std.time.Timestamp fails { Error } {
+        let secs = ctx.read_i64(bytes)?
+        let nanos = ctx.read_u32(bytes)?
+        if nanos >= 1000000000u32 {
+            fail .DeserializationFailure { message: "Invalid timestamp nanoseconds: $nanos" }
+        }
+        // Guard against i64 overflow (Timestamp covers 1677..2262).
+        if secs < -9223372036i64 || secs > 9223372036i64 {
+            fail .DeserializationFailure { message: "Timestamp out of i64 nanosecond range: $secs" }
+        }
+        let ns = secs * NANOS_PER_SEC + nanos.to_i64()
+        std.time.Timestamp { ns }
+    }
+}

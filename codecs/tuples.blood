@@ -1,0 +1,275 @@
+namespace desert
+
+// Tuples serialize as version-0 records: `0x00` version byte followed by fields
+// in order, making any n-tuple wire-identical to a version-0 struct of the same shape.
+
+priv fn expect_tuple_version(bytes: [u8], mut ctx: DeserializationContext, arity: u64) fails { Error } {
+    let ver = ctx.read_u8(bytes)?
+    if ver != 0u8 {
+        fail .DeserializationFailure { message: "Expected version 0 for $arity-tuple, got $ver" }
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec> BinaryCodec for (A, B) {
+    fn serialize(x: (A, B), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 2)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec> BinaryCodec for (A, B, C) {
+    fn serialize(x: (A, B, C), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 3)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec> BinaryCodec for (A, B, C, D) {
+    fn serialize(x: (A, B, C, D), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 4)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec> BinaryCodec for (A, B, C, D, E) {
+    fn serialize(x: (A, B, C, D, E), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 5)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec> BinaryCodec for (A, B, C, D, E, F) {
+    fn serialize(x: (A, B, C, D, E, F), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 6)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G) {
+    fn serialize(x: (A, B, C, D, E, F, G), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 7)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H) {
+    fn serialize(x: (A, B, C, D, E, F, G, H), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+        BinaryCodec.serialize(x.7, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G, H) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 8)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        let h: H = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g, move h)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I) {
+    fn serialize(x: (A, B, C, D, E, F, G, H, I), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+        BinaryCodec.serialize(x.7, mut ctx)?
+        BinaryCodec.serialize(x.8, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G, H, I) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 9)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        let h: H = BinaryCodec.deserialize(bytes, mut ctx)?
+        let i: I = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g, move h, move i)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J) {
+    fn serialize(x: (A, B, C, D, E, F, G, H, I, J), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+        BinaryCodec.serialize(x.7, mut ctx)?
+        BinaryCodec.serialize(x.8, mut ctx)?
+        BinaryCodec.serialize(x.9, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G, H, I, J) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 10)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        let h: H = BinaryCodec.deserialize(bytes, mut ctx)?
+        let i: I = BinaryCodec.deserialize(bytes, mut ctx)?
+        let j: J = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g, move h, move i, move j)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec, K: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J, K) {
+    fn serialize(x: (A, B, C, D, E, F, G, H, I, J, K), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+        BinaryCodec.serialize(x.7, mut ctx)?
+        BinaryCodec.serialize(x.8, mut ctx)?
+        BinaryCodec.serialize(x.9, mut ctx)?
+        BinaryCodec.serialize(x.10, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G, H, I, J, K) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 11)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        let h: H = BinaryCodec.deserialize(bytes, mut ctx)?
+        let i: I = BinaryCodec.deserialize(bytes, mut ctx)?
+        let j: J = BinaryCodec.deserialize(bytes, mut ctx)?
+        let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g, move h, move i, move j, move k)
+    }
+}
+
+impl<A: BinaryCodec, B: BinaryCodec, C: BinaryCodec, D: BinaryCodec, E: BinaryCodec, F: BinaryCodec, G: BinaryCodec, H: BinaryCodec, I: BinaryCodec, J: BinaryCodec, K: BinaryCodec, L: BinaryCodec> BinaryCodec for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    fn serialize(x: (A, B, C, D, E, F, G, H, I, J, K, L), mut ctx: SerializationContext) fails { Error } {
+        ctx.write_u8(0u8)?
+        BinaryCodec.serialize(x.0, mut ctx)?
+        BinaryCodec.serialize(x.1, mut ctx)?
+        BinaryCodec.serialize(x.2, mut ctx)?
+        BinaryCodec.serialize(x.3, mut ctx)?
+        BinaryCodec.serialize(x.4, mut ctx)?
+        BinaryCodec.serialize(x.5, mut ctx)?
+        BinaryCodec.serialize(x.6, mut ctx)?
+        BinaryCodec.serialize(x.7, mut ctx)?
+        BinaryCodec.serialize(x.8, mut ctx)?
+        BinaryCodec.serialize(x.9, mut ctx)?
+        BinaryCodec.serialize(x.10, mut ctx)?
+        BinaryCodec.serialize(x.11, mut ctx)?
+    }
+    fn deserialize(bytes: [u8], mut ctx: DeserializationContext) -> (A, B, C, D, E, F, G, H, I, J, K, L) fails { Error } {
+        expect_tuple_version(bytes, mut ctx, 12)?
+        let a: A = BinaryCodec.deserialize(bytes, mut ctx)?
+        let b: B = BinaryCodec.deserialize(bytes, mut ctx)?
+        let c: C = BinaryCodec.deserialize(bytes, mut ctx)?
+        let d: D = BinaryCodec.deserialize(bytes, mut ctx)?
+        let e: E = BinaryCodec.deserialize(bytes, mut ctx)?
+        let f: F = BinaryCodec.deserialize(bytes, mut ctx)?
+        let g: G = BinaryCodec.deserialize(bytes, mut ctx)?
+        let h: H = BinaryCodec.deserialize(bytes, mut ctx)?
+        let i: I = BinaryCodec.deserialize(bytes, mut ctx)?
+        let j: J = BinaryCodec.deserialize(bytes, mut ctx)?
+        let k: K = BinaryCodec.deserialize(bytes, mut ctx)?
+        let l: L = BinaryCodec.deserialize(bytes, mut ctx)?
+        (move a, move b, move c, move d, move e, move f, move g, move h, move i, move j, move k, move l)
+    }
+}

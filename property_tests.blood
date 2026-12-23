@@ -1,0 +1,192 @@
+namespace desert
+
+// Seeded property-based tests using Blood's built-in `std.Tape` and zero-allocation
+// regression proofs using Blood's `@budget(max_heap_allocs: 0)`.
+
+@derive(Copy, Eq, Show, desert.BinaryCodec)
+struct ZeroAllocRecord {
+    a: i32
+    b: u64
+    c: bool
+    d: i16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_serialize_into(v: ZeroAllocRecord, mut ctx: SerializationContext) fails { Error } {
+    serialize_into(v, mut ctx)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_deserialize_v0(bytes: [u8], mut ctx: DeserializationContext) -> ZeroAllocRecord fails { Error } {
+    ctx.reset(bytes.len())
+    BinaryCodec.deserialize(bytes, mut ctx)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_size_calc(v: ZeroAllocRecord) -> u64 fails { Error } {
+    serialized_size(v)?
+}
+
+test "zero-allocation budget proofs for V0 serialize_into, deserialize, and serialized_size" {
+    let ctx = SerializationContext.with_capacity(64, Options.default())
+    let dctx = DeserializationContext.new(0, Options.default())
+    let rec = ZeroAllocRecord { a: -123456i32, b: 9876543210u64, c: true, d: -42i16 }
+
+    // Warmup once, then prove strictly 0 heap allocations in hot path!
+    zero_alloc_serialize_into(rec, mut ctx)?
+    let wire = ctx.view_of()
+    let back = zero_alloc_deserialize_v0(wire, mut dctx)?
+    assert back == rec
+    assert zero_alloc_size_calc(rec)? == wire.len()
+}
+
+test "property: all integer and varint roundtrips" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = t.draw<i32>()
+    let b = t.draw<u32>()
+    let c = t.draw<i64>()
+    let d = t.draw<u64>()
+    let e = t.draw<i16>()
+    let f = t.draw<u16>()
+    let g = t.draw<i8>()
+    let h = t.draw<u8>()
+
+    assert deserialize_exhaustive<i32>(serialize(a)?.view_of())? == a
+    assert deserialize_exhaustive<u32>(serialize(b)?.view_of())? == b
+    assert deserialize_exhaustive<i64>(serialize(c)?.view_of())? == c
+    assert deserialize_exhaustive<u64>(serialize(d)?.view_of())? == d
+    assert deserialize_exhaustive<i16>(serialize(e)?.view_of())? == e
+    assert deserialize_exhaustive<u16>(serialize(f)?.view_of())? == f
+    assert deserialize_exhaustive<i8>(serialize(g)?.view_of())? == g
+    assert deserialize_exhaustive<u8>(serialize(h)?.view_of())? == h
+
+    // Varint roundtrip
+    let ctx = SerializationContext.new(Options.default())
+    ctx.write_var_u32(b)?
+    ctx.write_var_i32(a)?
+    let bytes = SerializationContext.into_vec(move ctx)
+    let bv = bytes.view_of()
+    let dctx = DeserializationContext.new(bv.len(), Options.default())
+    assert dctx.read_var_u32(bv)? == b
+    assert dctx.read_var_i32(bv)? == a
+    assert dctx.is_empty()
+}
+
+test "property: serialized_size always equals serialize().len() for nested collections" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n = t.pick(20)
+    let xs: Vec<(i32, Option<i64>)> = []
+    for _i in 0..n {
+        let k = t.draw<i32>()
+        let has_v = t.draw<bool>()
+        let opt: Option<i64> = if has_v { .Some(t.draw<i64>()) } else { .None }
+        xs.push((k, opt))
+    }
+    let bytes = serialize(xs)?
+    assert serialized_size(xs)? == bytes.len()
+    let back = deserialize_exhaustive<Vec<(i32, Option<i64>)>>(bytes.view_of())?
+    assert back.len() == xs.len()
+    for i in 0..xs.len() {
+        assert back[i].0 == xs[i].0
+        assert back[i].1 == xs[i].1
+    }
+}
+
+test "property: truncated wire inputs always fail cleanly without trapping" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let rec = ZeroAllocRecord {
+        a: t.draw<i32>(),
+        b: t.draw<u64>(),
+        c: t.draw<bool>(),
+        d: t.draw<i16>(),
+    }
+    let full = serialize(rec)?
+    let cut = t.pick(full.len())
+    let truncated = full.view_of()[0..cut]
+    let res = try deserialize_exhaustive<ZeroAllocRecord>(truncated)
+    assert res.is_err()
+}
+
+test "property: f32 and f64 bit-exact roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let f32_bits = t.draw<u32>()
+    let f64_bits = t.draw<u64>()
+    let a = std.f32.from_bits(f32_bits)
+    let b = std.f64.from_bits(f64_bits)
+    let back_a = deserialize_exhaustive<f32>(serialize(a)?.view_of())?
+    let back_b = deserialize_exhaustive<f64>(serialize(b)?.view_of())?
+    assert std.f32.to_bits(back_a) == f32_bits
+    assert std.f64.to_bits(back_b) == f64_bits
+}
+
+test "property: deduplicated strings roundtrip with repeated values" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let pool: [str; 4] = ["", "alpha", "beta-longer-string-over-23-bytes-heap", "γδ"]
+    let count = t.pick(25)
+    let inputs: Vec<DeduplicatedString> = []
+    for _i in 0..count {
+        let idx = t.pick(4)
+        inputs.push(DeduplicatedString.new(pool[idx].clone()))
+    }
+    let wire = serialize(inputs)?
+    assert serialized_size(inputs)? == wire.len()
+    let back = deserialize_exhaustive<Vec<DeduplicatedString>>(wire.view_of())?
+    assert back == inputs
+}
+
+test "property: compressed DEFLATE byte block roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len = t.pick(256)
+    let raw = std.bytes.Bytes.with_capacity(len)
+    for _i in 0..len {
+        raw.push_byte(t.draw<u8>())
+    }
+    let ctx = SerializationContext.new(Options.default())
+    write_compressed(raw.view_of(), mut ctx)?
+    let wire = SerializationContext.into_vec(move ctx)
+    let wv = wire.view_of()
+    let dctx = DeserializationContext.new(wv.len(), Options.default())
+    let back = read_compressed(wv, mut dctx)?
+    assert dctx.is_empty()
+    assert_bytes_eq(back.view_of(), raw.view_of())
+}
+
+test "property: std.Uuid, MacAddress, bitmap.Dense, decimal.Decimal, and Timestamp roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let u = std.Uuid { hi: t.draw<u64>(), lo: t.draw<u64>() }
+    assert deserialize_exhaustive<std.Uuid>(serialize(u)?.view_of())? == u
+
+    let mac = MacAddress.new([t.draw<u8>(), t.draw<u8>(), t.draw<u8>(), t.draw<u8>(), t.draw<u8>(), t.draw<u8>()])
+    assert deserialize_exhaustive<MacAddress>(serialize(mac)?.view_of())? == mac
+
+    let bm = bitmap.Dense.new()
+    let n = t.pick(32)
+    for _i in 0..n {
+        let _ = bm.insert(t.pick(512))
+    }
+    assert deserialize_exhaustive<bitmap.Dense>(serialize(bm)?.view_of())? == bm
+
+    let dec = decimal.Decimal.from_i64_scale(t.draw<i64>(), (t.pick(10)).to_u8())?
+    assert deserialize_exhaustive<decimal.Decimal>(serialize(dec)?.view_of())? == dec
+    let bin_opts = Options.default().with_bigdecimal_binary(true)
+    assert deserialize_exhaustive_with_options<decimal.Decimal>(
+        serialize_with_options(dec, bin_opts)?.view_of(),
+        bin_opts,
+    )? == dec
+
+    let ts = std.time.Timestamp { ns: t.draw<i64>() }
+    assert deserialize_exhaustive<std.time.Timestamp>(serialize(ts)?.view_of())? == ts
+}
+
+test "property: ChunkOptV1 <-> ChunkOptV2 bidirectional evolution" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let base = t.draw<i32>()
+    let extra = if t.draw<bool>() { "short" } else { "longer-value-across-versions" }
+    let v1 = ChunkOptV1 { base, extra: extra.clone() }
+    let w1 = serialize(v1)?
+    assert deserialize_exhaustive<ChunkOptV2>(w1.view_of())? == ChunkOptV2 { base, extra: .Some(extra.clone()) }
+
+    let v2 = ChunkOptV2 { base, extra: .Some(extra) }
+    let w2 = serialize(v2)?
+    assert deserialize_exhaustive<ChunkOptV1>(w2.view_of())? == v1
+}

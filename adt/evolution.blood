@@ -1,0 +1,163 @@
+namespace desert
+
+/// Schema evolution steps describing how a record's wire layout changed across versions.
+@derive(Eq, Show)
+pub enum Evolution {
+    InitialVersion
+    FieldAdded { name: str }
+    FieldMadeOptional { name: str }
+    FieldRemoved { name: str }
+    FieldMadeTransient { name: str }
+}
+
+pub const EVOLUTION_STEP_UNKNOWN: i32 = 0
+pub const EVOLUTION_STEP_FIELD_MADE_OPTIONAL: i32 = -1
+pub const EVOLUTION_STEP_FIELD_REMOVED: i32 = -2
+
+/// Position of a field inside an evolved record layout, referenced by
+/// `FieldMadeOptional` header entries.
+///
+/// Wire encoding is a single signed byte: for chunk 0 it is `-position`
+/// (negative or 0); for chunk > 0 it is `chunk` (position 0 implied).
+@derive(Copy, Eq, Hash, Show)
+pub struct FieldPosition {
+    pub chunk: i32
+    pub position: i32
+}
+
+pub fn FieldPosition.new(chunk: i32, position: i32) -> FieldPosition {
+    FieldPosition { chunk, position }
+}
+
+@overflow(wrap)
+pub fn FieldPosition.to_byte(p: FieldPosition) -> i8 {
+    if p.chunk == 0i32 {
+        (-p.position).to_i8()
+    } else {
+        p.chunk.to_i8()
+    }
+}
+
+pub fn FieldPosition.from_byte(byte: i8) -> FieldPosition {
+    let b = byte.to_i32()
+    if b < 0i32 {
+        FieldPosition { chunk: 0, position: -b }
+    } else {
+        FieldPosition { chunk: b, position: 0 }
+    }
+}
+
+/// Static description of a record's evolution history, shared by `AdtWriter` and `AdtReader`.
+pub struct AdtMetadata {
+    pub version: u8
+    pub evolution_steps: Vec<Evolution>
+    priv field_generations: Map<str, i32>
+    priv made_optional_at: Map<str, i32>
+    priv removed_at: Map<str, i32>
+    pub contains_field_made_optional: bool
+}
+
+/// Build `AdtMetadata` from a list of steps starting with `.InitialVersion`.
+/// Fails if empty or > 256 steps (version byte is `u8`, max 255).
+pub fn AdtMetadata.new(steps: Vec<Evolution>) -> AdtMetadata fails { Error } {
+    if steps.len() == 0 {
+        fail .SerializationFailure { message: "Evolution steps must start with InitialVersion" }
+    }
+    if steps.len() > 256 {
+        fail .SerializationFailure { message: "Too many evolution steps (max 255)" }
+    }
+    let field_generations = Map.new<str, i32>()
+    let made_optional_at = Map.new<str, i32>()
+    let removed_at = Map.new<str, i32>()
+    for i in 0..steps.len() {
+        let step_idx = i.to_i32()
+        match steps[i] {
+            .FieldAdded { name } => field_generations.insert(name.clone(), step_idx),
+            .FieldMadeOptional { name } => made_optional_at.insert(name.clone(), step_idx),
+            .FieldRemoved { name } | .FieldMadeTransient { name } => removed_at.insert(name.clone(), step_idx),
+            .InitialVersion => (),
+        }
+    }
+    let version = (steps.len() - 1).to_u8()
+    let has_opt = made_optional_at.len() > 0
+    AdtMetadata {
+        version,
+        evolution_steps: steps.clone(),
+        field_generations: move field_generations,
+        made_optional_at: move made_optional_at,
+        removed_at: move removed_at,
+        contains_field_made_optional: has_opt,
+    }
+}
+
+/// Build metadata for a version-0 record (no evolution steps).
+pub fn AdtMetadata.v0() -> AdtMetadata {
+    AdtMetadata {
+        version: 0u8,
+        evolution_steps: [.InitialVersion],
+        field_generations: Map.new<str, i32>(),
+        made_optional_at: Map.new<str, i32>(),
+        removed_at: Map.new<str, i32>(),
+        contains_field_made_optional: false,
+    }
+}
+
+pub fn AdtMetadata.generation_of(m: AdtMetadata, field_name: str) -> i32 {
+    m.field_generations.get_cloned(field_name) ?? 0i32
+}
+
+pub fn AdtMetadata.made_optional_version(m: AdtMetadata, field_name: str) -> i32 {
+    m.made_optional_at.get_cloned(field_name) ?? 0i32
+}
+
+pub fn AdtMetadata.is_removed(m: AdtMetadata, field_name: str) -> bool {
+    m.removed_at.contains(field_name)
+}
+
+/// Wire representation of a single evolution header entry.
+pub enum SerializedEvolutionStep {
+    FieldAddedToNewChunk { size: i32 }
+    FieldMadeOptionalStep { position: FieldPosition }
+    FieldRemovedStep { field_name: str }
+    UnknownStep
+}
+
+pub fn SerializedEvolutionStep.serialize(
+    step: SerializedEvolutionStep,
+    mut ctx: SerializationContext,
+) fails { Error } {
+    match step {
+        .FieldAddedToNewChunk { size } => ctx.write_var_i32(size)?,
+        .FieldMadeOptionalStep { position } => {
+            ctx.write_var_i32(EVOLUTION_STEP_FIELD_MADE_OPTIONAL)?
+            ctx.write_i8(position.to_byte())?
+        }
+        .FieldRemovedStep { field_name } => {
+            ctx.write_var_i32(EVOLUTION_STEP_FIELD_REMOVED)?
+            write_dedup_str(field_name, mut ctx)?
+        }
+        .UnknownStep => ctx.write_var_i32(EVOLUTION_STEP_UNKNOWN)?,
+    }
+}
+
+pub fn SerializedEvolutionStep.deserialize(
+    bytes: [u8],
+    mut ctx: DeserializationContext,
+) -> SerializedEvolutionStep fails { Error } {
+    let code_or_size = ctx.read_var_i32(bytes)?
+    if code_or_size == EVOLUTION_STEP_UNKNOWN {
+        return .UnknownStep
+    }
+    if code_or_size == EVOLUTION_STEP_FIELD_MADE_OPTIONAL {
+        let pos_byte = ctx.read_i8(bytes)?
+        return .FieldMadeOptionalStep { position: FieldPosition.from_byte(pos_byte) }
+    }
+    if code_or_size == EVOLUTION_STEP_FIELD_REMOVED {
+        let name = read_dedup_str(bytes, mut ctx)?
+        return .FieldRemovedStep { field_name: name }
+    }
+    if code_or_size < 0i32 {
+        fail .UnknownSerializedEvolutionStep { code: code_or_size }
+    }
+    .FieldAddedToNewChunk { size: code_or_size }
+}

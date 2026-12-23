@@ -1,0 +1,131 @@
+namespace desert
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub struct DerivedV0 {
+    pub a: i32
+    pub b: str
+}
+
+@derive(Copy, Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(transparent)
+pub struct DerivedWrapper {
+    pub inner: i32
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(x), removed(z)")
+pub struct DerivedPoint {
+    pub x: i32 = 0
+    pub y: i32
+    @desert.BinaryCodec(transient)
+    pub cached_str: Option<str>
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(sorted_constructors)
+pub enum DerivedEvent {
+    @desert.BinaryCodec(transparent)
+    Zebra
+
+    @desert.BinaryCodec(evolution: "added(reason)")
+    Alpha {
+        code: i32
+        reason: str = "ok"
+    }
+
+    @desert.BinaryCodec(transparent)
+    Beta {
+        value: i32
+    }
+
+    @desert.BinaryCodec(transient)
+    LocalOnly {
+        note: str
+    }
+}
+
+test "derived V0 struct matches tuple wire bytes" {
+    let v = DerivedV0 { a: 1i32, b: "x" }
+    let wire = serialize(v)?
+    assert_bytes_eq(wire.view_of(), [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x02u8, 0x78u8])
+    assert deserialize_exhaustive<DerivedV0>(wire.view_of())? == v
+}
+
+test "derived transparent struct has no version wrapper" {
+    let w = DerivedWrapper { inner: 42i32 }
+    let wire = serialize(w)?
+    assert_bytes_eq(wire.view_of(), [0x00u8, 0x00u8, 0x00u8, 0x2Au8])
+    assert deserialize_exhaustive<DerivedWrapper>(wire.view_of())? == w
+}
+
+test "derived evolved Point matches expected wire bytes" {
+    let p = DerivedPoint { x: 1i32, y: -10i32, cached_str: .None }
+    let wire = serialize(p)?
+    let expected: [u8; 14] = [
+        0x02u8,
+        0x08u8,
+        0x08u8,
+        0x03u8, 0x02u8, 0x7Au8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xF6u8,
+        0x00u8, 0x00u8, 0x00u8, 0x01u8,
+    ]
+    assert_bytes_eq(wire.view_of(), expected)
+    assert deserialize_exhaustive<DerivedPoint>(wire.view_of())? == p
+}
+
+test "derived enum with sorted_constructors, transparent, transient, and case evolution" {
+    // Sorted non-transient order: Alpha=0, Beta=1, Zebra=2 (LocalOnly skipped)
+    let z_wire = serialize(DerivedEvent.Zebra)?
+    // enum_ver=0, ctor=2 (transparent unit -> no case version byte)
+    assert_bytes_eq(z_wire.view_of(), [0x00u8, 0x02u8])
+    assert deserialize_exhaustive<DerivedEvent>(z_wire.view_of())? == .Zebra
+
+    let b_wire = serialize(DerivedEvent.Beta { value: 7i32 })?
+    // enum_ver=0, ctor=1, raw i32(7) (transparent single-field)
+    assert_bytes_eq(b_wire.view_of(), [0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8])
+    assert deserialize_exhaustive<DerivedEvent>(b_wire.view_of())? == .Beta { value: 7i32 }
+
+    let a = DerivedEvent.Alpha { code: 200i32, reason: "done" }
+    let a_wire = serialize(a)?
+    assert deserialize_exhaustive<DerivedEvent>(a_wire.view_of())? == a
+
+    // Transient variant fails on serialize
+    let trans_res = try serialize(DerivedEvent.LocalOnly { note: "hi" })
+    assert trans_res is .Err(.SerializingTransientConstructor { constructor_name: "LocalOnly", .. })
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub struct GenericPair<A, B> {
+    pub left: A
+    pub right: B
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+@desert.BinaryCodec(evolution: "added(tag)")
+pub struct GenericEnvelope<T> {
+    pub payload: T
+    pub tag: str = "default"
+}
+
+@derive(Eq, Show, desert.BinaryCodec)
+pub enum GenericEither<L, R> {
+    Left { value: L }
+    Right { value: R }
+}
+
+test "derived generic structs, evolved generic structs, and generic enums" {
+    let p = GenericPair { left: 42i32, right: "hello" }
+    let pw = serialize(p)?
+    assert_bytes_eq(pw.view_of(), serialize((42i32, "hello"))?.view_of())
+    assert deserialize_exhaustive<GenericPair<i32, str>>(pw.view_of())? == p
+
+    let items: Vec<i32> = [1i32, 2i32, 3i32]
+    let env = GenericEnvelope { payload: move items, tag: "v1" }
+    let ew = serialize(env)?
+    assert deserialize_exhaustive<GenericEnvelope<Vec<i32>>>(ew.view_of())? == env
+
+    let l: GenericEither<i32, str> = .Left { value: 7i32 }
+    let r: GenericEither<i32, str> = .Right { value: "ok" }
+    assert deserialize_exhaustive<GenericEither<i32, str>>(serialize(l)?.view_of())? == l
+    assert deserialize_exhaustive<GenericEither<i32, str>>(serialize(r)?.view_of())? == r
+}

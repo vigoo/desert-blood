@@ -1,0 +1,975 @@
+namespace desert
+
+// Indices into `s.uses` matching `@deriver(..., uses: [...])` on `desert.BinaryCodec`.
+priv const USE_WRITE_U8: u64 = 0
+priv const USE_READ_U8: u64 = 1
+priv const USE_WRITE_CTOR: u64 = 2
+priv const USE_READ_ENUM_HDR: u64 = 3
+priv const USE_INVALID_CTOR: u64 = 4
+priv const USE_WRITER_NEW_FAST: u64 = 5
+priv const USE_WRITER_CHUNK_FIELD: u64 = 6
+priv const USE_WRITER_HDR_CHUNK: u64 = 7
+priv const USE_WRITER_HDR_OPT: u64 = 8
+priv const USE_WRITER_HDR_REM: u64 = 9
+priv const USE_WRITER_FLUSH: u64 = 10
+priv const USE_READER_NEW_FAST: u64 = 11
+priv const USE_READER_CHUNK_FIELD: u64 = 12
+priv const USE_READER_CHUNK_OPT_FIELD: u64 = 13
+priv const USE_ERROR: u64 = 14
+priv const USE_OPTION: u64 = 15
+priv const USE_DEFAULT: u64 = 16
+priv const USE_WRITER_TY: u64 = 17
+priv const USE_READER_TY: u64 = 18
+
+priv struct ParsedStep {
+    kind: str
+    field_name: str
+}
+
+/// Compile-time precomputed layout for one record (struct or enum variant).
+priv struct CompiledLayout {
+    version: u8
+    chunk_count: u64
+    /// Per-field chunk index (parallel to `fields`, 0 for transient fields).
+    field_chunks: Vec<i32>
+    /// Per-field packed `FieldPosition` byte (parallel to `fields`).
+    field_pos_bytes: Vec<i8>
+    /// Per-field `made_optional_at` version (0 if not made optional).
+    field_opt_since: Vec<i32>
+    /// Header step plan (length `version + 1`).
+    header_steps: Vec<CompiledHeaderStep>
+}
+
+priv enum CompiledHeaderStep {
+    ChunkSize { chunk: u64 }
+    MadeOptional { pos_byte: i8 }
+    Removed { field_name: str }
+}
+
+/// Parse an inline evolution spec such as
+/// `"added(theme), made_optional(nickname), removed(legacy), made_transient(cache)"`.
+/// Also accepts `FieldAdded`, `FieldMadeOptional`, `FieldRemoved`, and `FieldMadeTransient`.
+priv fn parse_evolution_spec(spec: str) -> Vec<ParsedStep> fails { std.meta.Refused } {
+    let trimmed = spec.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let parts = trimmed.split(",")
+    let steps: Vec<ParsedStep> = []
+    for raw_part in parts {
+        let part = raw_part.trim()
+        if part.is_empty() {
+            continue
+        }
+        let open = part.find("(") catch {
+            NotFound => fail std.meta.Refused {
+                field: "",
+                reason: "invalid desert evolution step '$part': expected e.g. added(field_name)",
+            },
+        }
+        if !part.ends_with(")") {
+            fail std.meta.Refused {
+                field: "",
+                reason: "invalid desert evolution step '$part': missing closing ')'",
+            }
+        }
+        let raw_kind: view str = part[0..open]
+        let kind_s = raw_kind.to_owned().trim()
+        let raw_arg: view str = part[open + 1..part.len() - 1]
+        let arg_s = raw_arg.to_owned().trim()
+        let field_name = if arg_s.len() >= 2 && arg_s.starts_with("\"") && arg_s.ends_with("\"") {
+            let inner: view str = arg_s[1..arg_s.len() - 1]
+            inner.to_owned()
+        } else {
+            arg_s
+        }
+        if field_name.is_empty() {
+            fail std.meta.Refused {
+                field: "",
+                reason: "empty field name in desert evolution step '$part'",
+            }
+        }
+        let canonical = if kind_s == "added" || kind_s == "FieldAdded" {
+            "FieldAdded"
+        } else if kind_s == "made_optional" || kind_s == "FieldMadeOptional" {
+            "FieldMadeOptional"
+        } else if kind_s == "removed" || kind_s == "FieldRemoved" {
+            "FieldRemoved"
+        } else if kind_s == "made_transient" || kind_s == "FieldMadeTransient" {
+            "FieldMadeTransient"
+        } else {
+            fail std.meta.Refused {
+                field: field_name,
+                reason: "unknown desert evolution step '$kind_s' (expected added, made_optional, removed, or made_transient)",
+            }
+        }
+        steps.push(ParsedStep { kind: canonical, field_name })
+    }
+    if steps.len() > 255 {
+        fail std.meta.Refused { field: "", reason: "too many evolution steps (max 255)" }
+    }
+    steps
+}
+
+/// Precompute every field's chunk index, `FieldPosition` byte, `opt_since` version,
+/// and the exact wire header sequence at compile time (zero runtime HashMaps!).
+priv fn compile_layout(
+    fields: Vec<std.meta.Field>,
+    steps: Vec<ParsedStep>,
+) -> CompiledLayout fails { std.meta.Refused } {
+    let chunk_count = steps.len() + 1
+    let version = steps.len().to_u8()
+
+    let field_gen = Map.new<str, i32>()
+    let opt_at = Map.new<str, i32>()
+    let removed_set = Map.new<str, bool>()
+    for i in 0..steps.len() {
+        let step_idx = (i + 1).to_i32()
+        let st = steps[i]
+        if st.kind == "FieldAdded" {
+            field_gen.insert(st.field_name.clone(), step_idx)
+        } else if st.kind == "FieldMadeOptional" {
+            opt_at.insert(st.field_name.clone(), step_idx)
+        } else if st.kind == "FieldRemoved" || st.kind == "FieldMadeTransient" {
+            removed_set.insert(st.field_name.clone(), true)
+        }
+    }
+
+    // Track per-chunk field positions in declaration order (skipping transient fields).
+    let last_in_chunk = Vec.with_capacity<i32>(chunk_count)
+    for _i in 0..chunk_count {
+        last_in_chunk.push(-1i32)
+    }
+    let pos_by_name = Map.new<str, i8>()
+    let field_chunks: Vec<i32> = []
+    let field_pos_bytes: Vec<i8> = []
+    let field_opt_since: Vec<i32> = []
+
+    for f in fields {
+        let is_trans = std.meta.attr_bool(f.attrs, "transient")?
+        let chunk = field_gen.get_cloned(f.name) ?? 0i32
+        let opt_v = opt_at.get_cloned(f.name) ?? 0i32
+        if is_trans {
+            field_chunks.push(0i32)
+            field_pos_bytes.push(0i8)
+            field_opt_since.push(0i32)
+        } else {
+            let cu = chunk.to_u64()
+            let pos = last_in_chunk[cu] + 1i32
+            last_in_chunk[cu] = pos
+            let pb = FieldPosition.new(chunk, pos).to_byte()
+            pos_by_name.insert(f.name.clone(), pb)
+            field_chunks.push(chunk)
+            field_pos_bytes.push(pb)
+            field_opt_since.push(opt_v)
+        }
+    }
+
+    // Precompute the exact `version + 1` header entries.
+    let header_steps: Vec<CompiledHeaderStep> = [.ChunkSize { chunk: 0 }]
+    for i in 0..steps.len() {
+        let st = steps[i]
+        if st.kind == "FieldAdded" {
+            header_steps.push(.ChunkSize { chunk: i + 1 })
+        } else if st.kind == "FieldMadeOptional" {
+            match pos_by_name.get_cloned(st.field_name) {
+                .Some(pb) => header_steps.push(.MadeOptional { pos_byte: pb }),
+                .None => {
+                    if removed_set.contains(st.field_name) {
+                        header_steps.push(.Removed { field_name: st.field_name.clone() })
+                    } else {
+                        fail std.meta.Refused {
+                            field: st.field_name.clone(),
+                            reason: "FieldMadeOptional refers to unknown field '${st.field_name}'",
+                        }
+                    }
+                }
+            }
+        } else {
+            header_steps.push(.Removed { field_name: st.field_name.clone() })
+        }
+    }
+
+    CompiledLayout {
+        version,
+        chunk_count,
+        field_chunks: move field_chunks,
+        field_pos_bytes: move field_pos_bytes,
+        field_opt_since: move field_opt_since,
+        header_steps: move header_steps,
+    }
+}
+
+priv fn mk_arg(conv: std.meta.Convention, value: std.meta.Expr) -> std.meta.CallArg {
+    std.meta.CallArg { convention: conv, value }
+}
+
+priv fn mk_local(mut b: std.meta.Builder, name: str) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Local { name: name.clone() })
+}
+
+priv fn mk_param(mut b: std.meta.Builder, index: u32) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Param { index })
+}
+
+priv fn mk_u8(mut b: std.meta.Builder, value: u8) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .U8 { value } })
+}
+
+priv fn mk_i8(mut b: std.meta.Builder, value: i8) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .I8 { value } })
+}
+
+priv fn mk_i32(mut b: std.meta.Builder, value: i32) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .I32 { value } })
+}
+
+priv fn mk_u32(mut b: std.meta.Builder, value: u32) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .U32 { value } })
+}
+
+priv fn mk_u64(mut b: std.meta.Builder, value: u64) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .U64 { value } })
+}
+
+priv fn mk_str(mut b: std.meta.Builder, value: str) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Str { value: value.clone() })
+}
+
+priv fn mk_prop(mut b: std.meta.Builder, value: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Propagate { value })
+}
+
+priv fn mk_call(
+    mut b: std.meta.Builder,
+    callee: std.meta.Def,
+    move args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call {
+        callee,
+        type_args: [],
+        has_member: false,
+        member: "",
+        args: move args,
+    })
+}
+
+priv fn mk_trait_call(
+    mut b: std.meta.Builder,
+    trait_def: std.meta.Def,
+    member: str,
+    move type_args: Vec<std.meta.Ty>,
+    move args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call {
+        callee: trait_def,
+        type_args: move type_args,
+        has_member: true,
+        member: member.clone(),
+        args: move args,
+    })
+}
+
+priv fn mk_block(
+    mut b: std.meta.Builder,
+    move stmts: Vec<std.meta.Expr>,
+    has_tail: bool,
+    tail: std.meta.Expr,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Block { stmts: move stmts, has_tail, tail })
+}
+
+/// Detect whether `ty` in `s.types` is `Option<Inner>` and return `Some(Inner)`.
+priv fn option_inner_ty(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Ty> {
+    let opt_def = s.uses[USE_OPTION]
+    match s.types[ty.id] {
+        .Named { def, args } => {
+            if def.id == opt_def.id && args.len() == 1 {
+                .Some(args[0])
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+/// Build an expression producing the default value for `field`, or `None` if none is declared.
+priv fn build_field_default_value(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    f: std.meta.Field,
+) -> Option<std.meta.Expr> fails { std.meta.Refused } {
+    match f.default {
+        .Literal { value } => {
+            let e = std.meta.push_expr(mut b, .Lit { lit: value.clone() })
+            return .Some(e)
+        }
+        _ => ()
+    }
+    let use_default = std.meta.attr_bool(f.attrs, "default")?
+    if use_default {
+        let e = mk_trait_call(mut b, s.uses[USE_DEFAULT], "default", [f.ty], [])
+        return .Some(e)
+    }
+    if option_inner_ty(s, f.ty) is .Some(inner_ty) {
+        let e = std.meta.push_expr(mut b, .EnumInit {
+            ty: s.uses[USE_OPTION],
+            type_args: [inner_ty],
+            variant: "None",
+            fields: [],
+        })
+        return .Some(e)
+    }
+    .None
+}
+
+priv fn build_option_of_default(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    field_ty: std.meta.Ty,
+    def_expr: Option<std.meta.Expr>,
+) -> std.meta.Expr {
+    match def_expr {
+        .Some(v) => std.meta.push_expr(mut b, .EnumInit {
+            ty: s.uses[USE_OPTION],
+            type_args: [field_ty],
+            variant: "Some",
+            fields: [std.meta.FieldInit { name: "value", value: v }],
+        }),
+        .None => std.meta.push_expr(mut b, .EnumInit {
+            ty: s.uses[USE_OPTION],
+            type_args: [field_ty],
+            variant: "None",
+            fields: [],
+        }),
+    }
+}
+
+/// Generate serialize body for a record (V0 direct fast path or zero-Map precomputed evolved path).
+priv fn build_record_serialize(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    fields: Vec<std.meta.Field>,
+    field_exprs: Vec<std.meta.Expr>,
+    steps: Vec<ParsedStep>,
+    ctx_expr: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    if steps.len() == 0 {
+        let stmts: Vec<std.meta.Expr> = []
+        let z = mk_u8(mut b, 0u8)
+        let w0 = mk_call(mut b, s.uses[USE_WRITE_U8], [mk_arg(.Inout, ctx_expr), mk_arg(.Read, z)])
+        stmts.push(mk_prop(mut b, w0))
+        for i in 0..fields.len() {
+            let f = fields[i]
+            if std.meta.attr_bool(f.attrs, "transient")? {
+                continue
+            }
+            let ser_call = mk_trait_call(
+                mut b,
+                s.trait_def,
+                "serialize",
+                [f.ty],
+                [mk_arg(.Read, field_exprs[i]), mk_arg(.Inout, ctx_expr)],
+            )
+            stmts.push(mk_prop(mut b, ser_call))
+        }
+        let u = std.meta.unit(mut b)
+        return mk_block(mut b, move stmts, true, u)
+    }
+
+    // Evolved record: compile-time precomputed chunks & header (zero runtime HashMaps!).
+    let layout = compile_layout(fields, steps)?
+    let writer_ty = std.meta.push_ty(mut b, .Named { def: s.uses[USE_WRITER_TY], args: [] })
+    let w_local = mk_local(mut b, "__desert_w")
+    let w_new = mk_prop(
+        mut b,
+        mk_call(
+            mut b,
+            s.uses[USE_WRITER_NEW_FAST],
+            [
+                mk_arg(.Read, mk_u8(mut b, layout.version)),
+                mk_arg(.Read, mk_u64(mut b, layout.chunk_count)),
+                mk_arg(.Inout, ctx_expr),
+            ],
+        ),
+    )
+
+    let stmts: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if std.meta.attr_bool(f.attrs, "transient")? {
+            continue
+        }
+        let chunk_e = mk_u64(mut b, layout.field_chunks[i].to_u64())
+        let wf = std.meta.push_expr(mut b, .Call {
+            callee: s.uses[USE_WRITER_CHUNK_FIELD],
+            type_args: [f.ty],
+            has_member: false,
+            member: "",
+            args: [
+                mk_arg(.Inout, w_local),
+                mk_arg(.Read, chunk_e),
+                mk_arg(.Read, field_exprs[i]),
+                mk_arg(.Inout, ctx_expr),
+            ],
+        })
+        stmts.push(mk_prop(mut b, wf))
+    }
+
+    // Emit precomputed header entries
+    for hs in layout.header_steps {
+        let he = match hs {
+            .ChunkSize { chunk } => mk_call(
+                mut b,
+                s.uses[USE_WRITER_HDR_CHUNK],
+                [mk_arg(.Read, w_local), mk_arg(.Read, mk_u64(mut b, chunk)), mk_arg(.Inout, ctx_expr)],
+            ),
+            .MadeOptional { pos_byte } => mk_call(
+                mut b,
+                s.uses[USE_WRITER_HDR_OPT],
+                [mk_arg(.Read, mk_i8(mut b, pos_byte)), mk_arg(.Inout, ctx_expr)],
+            ),
+            .Removed { field_name } => mk_call(
+                mut b,
+                s.uses[USE_WRITER_HDR_REM],
+                [mk_arg(.Read, mk_str(mut b, field_name)), mk_arg(.Inout, ctx_expr)],
+            ),
+        }
+        stmts.push(mk_prop(mut b, he))
+    }
+
+    // Flush chunks
+    let flush = mk_prop(
+        mut b,
+        mk_call(mut b, s.uses[USE_WRITER_FLUSH], [mk_arg(.Read, w_local), mk_arg(.Inout, ctx_expr)]),
+    )
+    stmts.push(flush)
+    let u = std.meta.unit(mut b)
+    let inner_body = mk_block(mut b, move stmts, true, u)
+    std.meta.push_expr(mut b, .Let {
+        ty: writer_ty,
+        value: w_new,
+        name: "__desert_w",
+        body: inner_body,
+    })
+}
+
+/// Build direct V0 field deserialization (stored_version == 0 and schema version == 0).
+priv fn build_direct_v0_construct(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    target_type_args: Vec<std.meta.Ty>,
+    fields: Vec<std.meta.Field>,
+    bytes_expr: std.meta.Expr,
+    ctx_expr: std.meta.Expr,
+    is_enum: bool,
+    variant_name: str,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let field_inits: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let is_trans = std.meta.attr_bool(f.attrs, "transient")?
+        let val_e = if is_trans {
+            match build_field_default_value(s, mut b, f)? {
+                .Some(d) => d,
+                .None => fail std.meta.Refused {
+                    field: f.name.clone(),
+                    reason: "transient field requires a literal default, `@desert.BinaryCodec(default)`, or Option type",
+                },
+            }
+        } else {
+            mk_local(mut b, "__f_${f.name}")
+        }
+        field_inits.push(std.meta.FieldInit { name: f.name.clone(), value: val_e })
+    }
+    let body = if is_enum {
+        std.meta.push_expr(mut b, .EnumInit {
+            ty: s.target,
+            type_args: target_type_args.clone(),
+            variant: variant_name.clone(),
+            fields: move field_inits,
+        })
+    } else {
+        std.meta.push_expr(mut b, .StructInit {
+            ty: s.target,
+            type_args: target_type_args.clone(),
+            fields: move field_inits,
+        })
+    }
+    let idx = fields.len()
+    let acc = body
+    while idx > 0 {
+        idx -= 1
+        let f = fields[idx]
+        if std.meta.attr_bool(f.attrs, "transient")? {
+            continue
+        }
+        let dcall = mk_prop(
+            mut b,
+            mk_trait_call(
+                mut b,
+                s.trait_def,
+                "deserialize",
+                [f.ty],
+                [mk_arg(.Read, bytes_expr), mk_arg(.Inout, ctx_expr)],
+            ),
+        )
+        acc = std.meta.push_expr(mut b, .Let {
+            ty: f.ty,
+            value: dcall,
+            name: "__f_${f.name}",
+            body: acc,
+        })
+    }
+    acc
+}
+
+/// Build zero-Map `AdtReader.new_fast` field deserialization using precomputed layout constants.
+priv fn build_evolved_construct(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    target_type_args: Vec<std.meta.Ty>,
+    fields: Vec<std.meta.Field>,
+    steps: Vec<ParsedStep>,
+    ver_expr: std.meta.Expr,
+    bytes_expr: std.meta.Expr,
+    ctx_expr: std.meta.Expr,
+    is_enum: bool,
+    variant_name: str,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let layout = compile_layout(fields, steps)?
+    let reader_ty = std.meta.push_ty(mut b, .Named { def: s.uses[USE_READER_TY], args: [] })
+    let r_local = mk_local(mut b, "__desert_r")
+
+    let field_inits: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let is_trans = std.meta.attr_bool(f.attrs, "transient")?
+        let val_e = if is_trans {
+            match build_field_default_value(s, mut b, f)? {
+                .Some(d) => d,
+                .None => fail std.meta.Refused {
+                    field: f.name.clone(),
+                    reason: "transient field requires a literal default, `@desert.BinaryCodec(default)`, or Option type",
+                },
+            }
+        } else {
+            mk_local(mut b, "__f_${f.name}")
+        }
+        field_inits.push(std.meta.FieldInit { name: f.name.clone(), value: val_e })
+    }
+    let construct_e = if is_enum {
+        std.meta.push_expr(mut b, .EnumInit {
+            ty: s.target,
+            type_args: target_type_args.clone(),
+            variant: variant_name.clone(),
+            fields: move field_inits,
+        })
+    } else {
+        std.meta.push_expr(mut b, .StructInit {
+            ty: s.target,
+            type_args: target_type_args.clone(),
+            fields: move field_inits,
+        })
+    }
+
+    let idx = fields.len()
+    let acc = construct_e
+    while idx > 0 {
+        idx -= 1
+        let f = fields[idx]
+        if std.meta.attr_bool(f.attrs, "transient")? {
+            continue
+        }
+        let fname = mk_str(mut b, f.name)
+        let chunk_e = mk_i32(mut b, layout.field_chunks[idx])
+        let def_opt = build_field_default_value(s, mut b, f)?
+        let opt_def_e = build_option_of_default(s, mut b, f.ty, def_opt)
+        let read_call = match option_inner_ty(s, f.ty) {
+            .Some(inner_ty) => {
+                std.meta.push_expr(mut b, .Call {
+                    callee: s.uses[USE_READER_CHUNK_OPT_FIELD],
+                    type_args: [inner_ty],
+                    has_member: false,
+                    member: "",
+                    args: [
+                        mk_arg(.Inout, r_local),
+                        mk_arg(.Read, chunk_e),
+                        mk_arg(.Read, mk_i32(mut b, layout.field_opt_since[idx])),
+                        mk_arg(.Read, fname),
+                        mk_arg(.Move, opt_def_e),
+                        mk_arg(.Read, bytes_expr),
+                        mk_arg(.Inout, ctx_expr),
+                    ],
+                })
+            }
+            .None => {
+                std.meta.push_expr(mut b, .Call {
+                    callee: s.uses[USE_READER_CHUNK_FIELD],
+                    type_args: [f.ty],
+                    has_member: false,
+                    member: "",
+                    args: [
+                        mk_arg(.Inout, r_local),
+                        mk_arg(.Read, chunk_e),
+                        mk_arg(.Read, mk_i8(mut b, layout.field_pos_bytes[idx])),
+                        mk_arg(.Read, fname),
+                        mk_arg(.Move, opt_def_e),
+                        mk_arg(.Read, bytes_expr),
+                        mk_arg(.Inout, ctx_expr),
+                    ],
+                })
+            }
+        }
+        let prop_read = mk_prop(mut b, read_call)
+        acc = std.meta.push_expr(mut b, .Let {
+            ty: f.ty,
+            value: prop_read,
+            name: "__f_${f.name}",
+            body: acc,
+        })
+    }
+
+    let r_new = mk_prop(
+        mut b,
+        mk_call(
+            mut b,
+            s.uses[USE_READER_NEW_FAST],
+            [
+                mk_arg(.Read, bytes_expr),
+                mk_arg(.Inout, ctx_expr),
+                mk_arg(.Read, ver_expr),
+            ],
+        ),
+    )
+    std.meta.push_expr(mut b, .Let {
+        ty: reader_ty,
+        value: r_new,
+        name: "__desert_r",
+        body: acc,
+    })
+}
+
+priv fn build_record_deserialize(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    target_type_args: Vec<std.meta.Ty>,
+    fields: Vec<std.meta.Field>,
+    steps: Vec<ParsedStep>,
+    bytes_expr: std.meta.Expr,
+    ctx_expr: std.meta.Expr,
+    is_enum: bool,
+    variant_name: str,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let u8_ty = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
+    let ver_read = mk_prop(
+        mut b,
+        mk_call(mut b, s.uses[USE_READ_U8], [mk_arg(.Inout, ctx_expr), mk_arg(.Read, bytes_expr)]),
+    )
+    let ver_local = mk_local(mut b, "__desert_ver")
+
+    let body = if steps.len() == 0 {
+        let z = mk_u8(mut b, 0u8)
+        let cond = std.meta.push_expr(mut b, .Binary { op: .Eq, lhs: ver_local, rhs: z })
+        let fast = build_direct_v0_construct(s, mut b, target_type_args, fields, bytes_expr, ctx_expr, is_enum, variant_name)?
+        let slow = build_evolved_construct(s, mut b, target_type_args, fields, steps, ver_local, bytes_expr, ctx_expr, is_enum, variant_name)?
+        std.meta.push_expr(mut b, .If { cond, then_branch: fast, else_branch: slow })
+    } else {
+        build_evolved_construct(s, mut b, target_type_args, fields, steps, ver_local, bytes_expr, ctx_expr, is_enum, variant_name)?
+    }
+
+    std.meta.push_expr(mut b, .Let {
+        ty: u8_ty,
+        value: ver_read,
+        name: "__desert_ver",
+        body,
+    })
+}
+
+priv fn sort_variant_indices_by_name(variants: Vec<std.meta.Variant>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..variants.len() {
+        order.push(i)
+    }
+    for i in 1..order.len() {
+        let j = i
+        while j > 0 {
+            let a = variants[order[j - 1]].name
+            let b = variants[order[j]].name
+            if a > b {
+                let tmp = order[j - 1]
+                order[j - 1] = order[j]
+                order[j] = tmp
+                j -= 1
+            } else {
+                break
+            }
+        }
+    }
+    order
+}
+
+priv fn derive_codec_impl(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let target_attrs = std.meta.def_attrs(s, s.target)
+    let target_info = s.defs[s.target.id]
+    let target_name = target_info.name
+    let target_type_args = target_info.type_args
+
+    let transparent = std.meta.attr_bool(target_attrs, "transparent")?
+    let sorted_ctors = std.meta.attr_bool(target_attrs, "sorted_constructors")?
+    let evo_str = std.meta.attr_str(target_attrs, "evolution", "")?
+    let steps = parse_evolution_spec(evo_str)?
+
+    let shape = target_info.shape
+    let ser_body: std.meta.Expr = match shape {
+        .Struct { fields, .. } => {
+            let x_p = mk_param(mut b, 0u32)
+            let ctx_p = mk_param(mut b, 1u32)
+            if transparent {
+                if fields.len() != 1 {
+                    fail std.meta.Refused { field: "", reason: "transparent struct must have exactly 1 field" }
+                }
+                let f = fields[0]
+                let f_expr = std.meta.push_expr(mut b, .Field { field: f.name.clone(), base: x_p })
+                let call_e = mk_trait_call(
+                    mut b,
+                    s.trait_def,
+                    "serialize",
+                    [f.ty],
+                    [mk_arg(.Read, f_expr), mk_arg(.Inout, ctx_p)],
+                )
+                mk_prop(mut b, call_e)
+            } else {
+                let fexprs: Vec<std.meta.Expr> = []
+                for f in fields {
+                    fexprs.push(std.meta.push_expr(mut b, .Field { field: f.name.clone(), base: x_p }))
+                }
+                build_record_serialize(s, mut b, fields, fexprs, steps, ctx_p)?
+            }
+        }
+        .Enum { variants, .. } => {
+            if transparent {
+                fail std.meta.Refused { field: "", reason: "transparent is not valid on an enum header (put it on a variant)" }
+            }
+            let x_p = mk_param(mut b, 0u32)
+            let ctx_p = mk_param(mut b, 1u32)
+            let order: Vec<u64> = if sorted_ctors {
+                sort_variant_indices_by_name(variants)
+            } else {
+                let idxs: Vec<u64> = []
+                for i in 0..variants.len() {
+                    idxs.push(i)
+                }
+                move idxs
+            }
+            let arms: Vec<std.meta.MatchArm> = []
+            let eff_idx: u32 = 0
+            for ord_i in 0..order.len() {
+                let v = variants[order[ord_i]]
+                let v_trans = std.meta.attr_bool(v.attrs, "transient")?
+                let v_transparent = std.meta.attr_bool(v.attrs, "transparent")?
+                let v_evo_str = std.meta.attr_str(v.attrs, "evolution", "")?
+                let v_steps = parse_evolution_spec(v_evo_str)?
+
+                let pat_fields: Vec<std.meta.PatField> = []
+                let fexprs: Vec<std.meta.Expr> = []
+                for f in v.fields {
+                    let bname = "__vf_${f.name}"
+                    let p = std.meta.push_pat(mut b, .Bind { name: bname.clone() })
+                    pat_fields.push(std.meta.PatField { name: f.name.clone(), pat: p })
+                    fexprs.push(mk_local(mut b, bname))
+                }
+                let pat = std.meta.push_pat(mut b, .Variant {
+                    ty: s.target,
+                    variant: v.name.clone(),
+                    fields: move pat_fields,
+                })
+
+                let arm_body = if v_trans {
+                    let err_e = std.meta.push_expr(mut b, .EnumInit {
+                        ty: s.uses[USE_ERROR],
+                        type_args: [],
+                        variant: "SerializingTransientConstructor",
+                        fields: [
+                            std.meta.FieldInit { name: "type_name", value: mk_str(mut b, target_name) },
+                            std.meta.FieldInit { name: "constructor_name", value: mk_str(mut b, v.name) },
+                        ],
+                    })
+                    std.meta.push_expr(mut b, .Fail { value: err_e })
+                } else {
+                    let idx_e = mk_u32(mut b, eff_idx)
+                    eff_idx += 1
+                    let write_ctor = mk_prop(
+                        mut b,
+                        mk_call(mut b, s.uses[USE_WRITE_CTOR], [mk_arg(.Read, idx_e), mk_arg(.Inout, ctx_p)]),
+                    )
+                    if v_transparent {
+                        if v.fields.len() == 0 {
+                            write_ctor
+                        } else if v.fields.len() == 1 {
+                            let f = v.fields[0]
+                            let ser_f = mk_prop(
+                                mut b,
+                                mk_trait_call(
+                                    mut b,
+                                    s.trait_def,
+                                    "serialize",
+                                    [f.ty],
+                                    [mk_arg(.Read, fexprs[0]), mk_arg(.Inout, ctx_p)],
+                                ),
+                            )
+                            let u = std.meta.unit(mut b)
+                            mk_block(mut b, [write_ctor, ser_f], true, u)
+                        } else {
+                            fail std.meta.Refused {
+                                field: v.name.clone(),
+                                reason: "transparent variant must have 0 or 1 fields",
+                            }
+                        }
+                    } else {
+                        let case_body = build_record_serialize(s, mut b, v.fields, fexprs, v_steps, ctx_p)?
+                        let u = std.meta.unit(mut b)
+                        mk_block(mut b, [write_ctor, case_body], true, u)
+                    }
+                }
+                let u_guard = std.meta.unit(mut b)
+                arms.push(std.meta.MatchArm { pat, has_guard: false, guard: u_guard, body: arm_body })
+            }
+            let z = mk_u8(mut b, 0u8)
+            let write_enum_ver = mk_prop(
+                mut b,
+                mk_call(mut b, s.uses[USE_WRITE_U8], [mk_arg(.Inout, ctx_p), mk_arg(.Read, z)]),
+            )
+            let match_e = std.meta.push_expr(mut b, .Match { scrutinee: x_p, arms: move arms })
+            let u = std.meta.unit(mut b)
+            mk_block(mut b, [write_enum_ver, match_e], true, u)
+        }
+        _ => fail std.meta.Refused { field: "", reason: "desert.BinaryCodec can only be derived on structs and enums" },
+    }
+
+    let deser_body: std.meta.Expr = match shape {
+        .Struct { fields, .. } => {
+            let bytes_p = mk_param(mut b, 0u32)
+            let ctx_p = mk_param(mut b, 1u32)
+            if transparent {
+                let f = fields[0]
+                let dcall = mk_prop(
+                    mut b,
+                    mk_trait_call(
+                        mut b,
+                        s.trait_def,
+                        "deserialize",
+                        [f.ty],
+                        [mk_arg(.Read, bytes_p), mk_arg(.Inout, ctx_p)],
+                    ),
+                )
+                std.meta.push_expr(mut b, .StructInit {
+                    ty: s.target,
+                    type_args: target_type_args.clone(),
+                    fields: [std.meta.FieldInit { name: f.name.clone(), value: dcall }],
+                })
+            } else {
+                build_record_deserialize(s, mut b, target_type_args, fields, steps, bytes_p, ctx_p, false, "")?
+            }
+        }
+        .Enum { variants, .. } => {
+            let bytes_p = mk_param(mut b, 0u32)
+            let ctx_p = mk_param(mut b, 1u32)
+            let u32_ty = std.meta.push_ty(mut b, .Scalar { kind: .U32 })
+            let read_idx = mk_prop(
+                mut b,
+                mk_call(mut b, s.uses[USE_READ_ENUM_HDR], [mk_arg(.Read, bytes_p), mk_arg(.Inout, ctx_p)]),
+            )
+            let order: Vec<u64> = if sorted_ctors {
+                sort_variant_indices_by_name(variants)
+            } else {
+                let idxs: Vec<u64> = []
+                for i in 0..variants.len() {
+                    idxs.push(i)
+                }
+                move idxs
+            }
+            let arms: Vec<std.meta.MatchArm> = []
+            let eff_idx: u32 = 0
+            for ord_i in 0..order.len() {
+                let v = variants[order[ord_i]]
+                if std.meta.attr_bool(v.attrs, "transient")? {
+                    continue
+                }
+                let v_transparent = std.meta.attr_bool(v.attrs, "transparent")?
+                let v_evo_str = std.meta.attr_str(v.attrs, "evolution", "")?
+                let v_steps = parse_evolution_spec(v_evo_str)?
+                let idx_pat = std.meta.push_pat(mut b, .Lit { lit: .U32 { value: eff_idx } })
+                eff_idx += 1
+
+                let arm_body = if v_transparent {
+                    if v.fields.len() == 0 {
+                        std.meta.push_expr(mut b, .EnumInit {
+                            ty: s.target,
+                            type_args: target_type_args.clone(),
+                            variant: v.name.clone(),
+                            fields: [],
+                        })
+                    } else {
+                        let f = v.fields[0]
+                        let dcall = mk_prop(
+                            mut b,
+                            mk_trait_call(
+                                mut b,
+                                s.trait_def,
+                                "deserialize",
+                                [f.ty],
+                                [mk_arg(.Read, bytes_p), mk_arg(.Inout, ctx_p)],
+                            ),
+                        )
+                        std.meta.push_expr(mut b, .EnumInit {
+                            ty: s.target,
+                            type_args: target_type_args.clone(),
+                            variant: v.name.clone(),
+                            fields: [std.meta.FieldInit { name: f.name.clone(), value: dcall }],
+                        })
+                    }
+                } else {
+                    build_record_deserialize(s, mut b, target_type_args, v.fields, v_steps, bytes_p, ctx_p, true, v.name)?
+                }
+                let u_guard = std.meta.unit(mut b)
+                arms.push(std.meta.MatchArm { pat: idx_pat, has_guard: false, guard: u_guard, body: arm_body })
+            }
+            let idx_local = mk_local(mut b, "__desert_ctor")
+            let bad_pat = std.meta.push_pat(mut b, .Wildcard)
+            let bad_err = mk_call(
+                mut b,
+                s.uses[USE_INVALID_CTOR],
+                [mk_arg(.Read, idx_local), mk_arg(.Read, mk_str(mut b, target_name))],
+            )
+            let bad_body = std.meta.push_expr(mut b, .Fail { value: bad_err })
+            let u_guard = std.meta.unit(mut b)
+            arms.push(std.meta.MatchArm { pat: bad_pat, has_guard: false, guard: u_guard, body: bad_body })
+
+            let match_e = std.meta.push_expr(mut b, .Match { scrutinee: idx_local, arms: move arms })
+            std.meta.push_expr(mut b, .Let {
+                ty: u32_ty,
+                value: read_idx,
+                name: "__desert_ctor",
+                body: match_e,
+            })
+        }
+        _ => fail std.meta.Refused { field: "", reason: "desert.BinaryCodec can only be derived on structs and enums" },
+    }
+
+    std.meta.emit(
+        b,
+        [
+            std.meta.ImplFn { name: "serialize", overflow: .Trap, body: ser_body },
+            std.meta.ImplFn { name: "deserialize", overflow: .Trap, body: deser_body },
+        ],
+    )
+}
+
+/// Compile-time deriver for `@derive(desert.BinaryCodec)`.
+@budget(max_steps: 2000000)
+pub fn derive_codec(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { derive_codec_impl(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

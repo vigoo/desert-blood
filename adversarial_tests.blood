@@ -1,0 +1,76 @@
+namespace desert
+
+// Adversarial test suite: hostile, malformed, truncated, and boundary wire inputs
+// verifying desert-blood always returns typed `desert.Error` values and never traps.
+
+test "adversarial: i32.MIN dedup string id does not trap on negation" {
+    // ZigZag(-2147483648) = 0xFFFFFFFF -> LEB128: ff ff ff ff 0f
+    let wire: [u8; 5] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x0Fu8]
+    let res = try deserialize_exhaustive<DeduplicatedString>(wire)
+    assert res is .Err(.InvalidStringId { id }) && id == std.i32.MIN
+}
+
+test "adversarial: overlong var_u32 (>5 bytes) fails cleanly" {
+    let wire: [u8; 6] = [0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x01u8]
+    let dctx = DeserializationContext.new(wire.len(), Options.default())
+    let res = try dctx.read_var_u32(wire)
+    assert res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: invalid UTF-8 string fails with DeserializationFailure" {
+    // var_i32(2) = 0x04, followed by invalid UTF-8 bytes 0xFF 0xFE
+    let wire: [u8; 3] = [0x04u8, 0xFFu8, 0xFEu8]
+    let res = try deserialize_exhaustive<str>(wire)
+    assert res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: negative string and collection lengths fail cleanly" {
+    // var_i32(-5) = zigzag(-5) = 9 = 0x09
+    let wire: [u8; 1] = [0x09u8]
+    let str_res = try deserialize_exhaustive<str>(wire)
+    assert str_res is .Err(.DeserializationFailure { .. })
+    let vec_res = try deserialize_exhaustive<Vec<i32>>(wire)
+    assert vec_res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: unknown serialized evolution step code (-3) fails cleanly" {
+    // version=1, step0=0 (unknown), step1=var_i32(-3)=0x05
+    let wire: [u8; 3] = [0x01u8, 0x00u8, 0x05u8]
+    let res = try deserialize_exhaustive<DerivedV0>(wire)
+    assert res is .Err(.UnknownSerializedEvolutionStep { code: -3i32 })
+}
+
+test "adversarial: unknown enum constructor id reports exact wire id and invalid enum version fails" {
+    // DerivedEvent has 3 non-transient constructors (0, 1, 2); id 3 is invalid
+    let bad_id_wire: [u8; 3] = [0x00u8, 0x03u8, 0x00u8]
+    let id_res = try deserialize_exhaustive<DerivedEvent>(bad_id_wire)
+    assert id_res is .Err(.InvalidConstructorId { id: 3i32, type_name: "DerivedEvent" })
+
+    // Unsupported enum version byte 7
+    let bad_ver_wire: [u8; 2] = [0x07u8, 0x00u8]
+    let ver_res = try deserialize_exhaustive<DerivedEvent>(bad_ver_wire)
+    assert ver_res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: deserialize_exhaustive rejects trailing bytes" {
+    let wire: [u8; 5] = [0x00u8, 0x00u8, 0x00u8, 0x2Au8, 0xFFu8]
+    let res = try deserialize_exhaustive<i32>(wire)
+    assert res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: corrupt DEFLATE block fails cleanly" {
+    // uncompressed=10, compressed=4, garbage bytes
+    let wire: [u8; 6] = [0x0Au8, 0x04u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let dctx = DeserializationContext.new(wire.len(), Options.default())
+    let res = try read_compressed(wire, mut dctx)
+    assert res is .Err(.DeserializationFailure { .. })
+}
+
+test "adversarial: huge claimed Vec count does not OOM before hitting EOF" {
+    // var_i32(1000000000) followed by 0 element bytes
+    let ctx = SerializationContext.new(Options.default())
+    ctx.write_var_i32(1000000000i32)?
+    let wire = SerializationContext.into_vec(move ctx)
+    let res = try deserialize_exhaustive<Vec<i32>>(wire.view_of())
+    assert res is .Err(.InputEndedUnexpectedly)
+}
